@@ -220,6 +220,16 @@ class ForecastTest(unittest.TestCase):
         self.assertAlmostEqual(p["expGap"], 0.5, places=9)
         self.assertAlmostEqual(p["score"], (0.4 * -0.1 + 0.4 * 0.2 + 0.2 * 0.5) * 100, places=9)
         self.assertEqual((p["label"], p["cls"]), ("中立", ""))
+        self.assertEqual(p["effrAdj"], 0.0)
+
+        # 利上げ（+0.25）が決まり、誘導目標には出ているが、FF金利の実績にはまだ出ていない
+        # → 実績 4.0 ではなく 4.25 で計算する（テイラー差 −0.45、市場 +0.05）
+        bundle["forecast_series"].update(target_range(("2026-12-03", 3.75), ("2026-12-04", 4.0)))
+        p = derive.compute_forecast(bundle)["policy"]
+        self.assertAlmostEqual(p["effr"], 4.25, places=9)
+        self.assertEqual(p["effrAdj"], 0.25)
+        self.assertAlmostEqual(p["taylorGap"], -0.45, places=9)
+        self.assertAlmostEqual(p["mkt"], 0.05, places=9)
 
     def test_missing_inputs_give_none_not_error(self):
         got = derive.compute_forecast({})
@@ -264,6 +274,60 @@ def ff_bundle(effr_date, effr, implied_by_month):
     }
 
 
+def target_range(*pairs):
+    """政策金利の誘導目標の系列。pairs は (日付, 下限)。上限は下限 + 0.25。"""
+    return {"DFEDTARL": {"observations": obs(*pairs)},
+            "DFEDTARU": {"observations": obs(*[(d, v + 0.25) for d, v in pairs])}}
+
+
+class PolicyRateTest(unittest.TestCase):
+    """政策金利の今の水準。FF金利の実績に、実績にまだ出ていない誘導目標の変更を足す。"""
+
+    def rate(self, effr_date, effr, *target):
+        fs = {"EFFR": {"observations": obs(("2026-12-01", 9.99), (effr_date, effr))}}
+        if target:
+            fs.update(target_range(*target))
+        return derive.policy_rate(fs)
+
+    def test_change_after_the_last_observation_is_added(self):
+        # 12/9 に +0.25 を決定（12/10 から有効）。実績は 12/9 分まで
+        r = self.rate("2026-12-09", 3.89, ("2026-12-08", 3.75), ("2026-12-09", 3.75), ("2026-12-10", 4.0))
+        self.assertAlmostEqual(r["value"], 4.14, places=9)
+        self.assertEqual((r["observed"], r["date"], r["adj"], r["targetDate"]),
+                         (3.89, "2026-12-09", 0.25, "2026-12-10"))
+
+    def test_cut_is_subtracted(self):
+        r = self.rate("2026-12-09", 3.89, ("2026-12-09", 3.75), ("2026-12-10", 3.5))
+        self.assertAlmostEqual(r["value"], 3.64, places=9)
+        self.assertEqual(r["adj"], -0.25)
+
+    def test_change_already_in_the_observation_is_not_added_again(self):
+        # 実績が新しい水準（12/10 分）まで出ている
+        r = self.rate("2026-12-10", 4.14, ("2026-12-09", 3.75), ("2026-12-10", 4.0), ("2026-12-11", 4.0))
+        self.assertEqual((r["value"], r["adj"], r["targetDate"]), (4.14, 0.0, None))
+
+    def test_unchanged_target_adds_nothing(self):
+        r = self.rate("2026-12-09", 3.89, ("2026-12-09", 3.75), ("2026-12-10", 3.75))
+        self.assertEqual((r["value"], r["adj"]), (3.89, 0.0))
+
+    def test_target_not_newer_than_the_observation_adds_nothing(self):
+        # 誘導目標のデータが実績より古い（引き継いだ前回分など）
+        r = self.rate("2026-12-09", 3.89, ("2026-12-01", 3.5), ("2026-12-08", 3.75))
+        self.assertEqual((r["value"], r["adj"]), (3.89, 0.0))
+
+    def test_target_without_a_value_on_or_before_the_observation_adds_nothing(self):
+        # 比べる元（実績の最終日以前の誘導目標）が無い
+        r = self.rate("2026-12-09", 3.89, ("2026-12-10", 4.0))
+        self.assertEqual((r["value"], r["adj"]), (3.89, 0.0))
+
+    def test_missing_series(self):
+        self.assertEqual(self.rate("2026-12-09", 3.89)["adj"], 0.0)   # 誘導目標が無い
+        only_upper = {"EFFR": {"observations": obs(("2026-12-09", 3.89))},
+                      "DFEDTARU": {"observations": obs(("2026-12-09", 4.0), ("2026-12-10", 4.25))}}
+        self.assertEqual(derive.policy_rate(only_upper)["adj"], 0.0)   # 上限だけでは中心が出せない
+        self.assertIsNone(derive.policy_rate({}))                      # FF金利の実績が無い
+
+
 class FFPathTest(unittest.TestCase):
     IMPLIED = {"2026-12": 4.08, "2027-01": 4.13, "2027-02": 4.18, "2027-03": 4.20, "2027-04": 4.30}
 
@@ -292,6 +356,28 @@ class FFPathTest(unittest.TestCase):
         # 会合（12/9）は済んだが、FF金利の実績（12/9 まで）にはまだ出ていない → その分だけ出発点を進める
         f = derive.compute_ff_path(ff_bundle("2026-12-09", 3.90, self.IMPLIED), "2026-12-10")
         self.assertEqual(f["meetings"][0]["date"], "2027-01-27")
+        self.assertAlmostEqual(f["meetings"][0]["rStart"], (31 * 4.08 - 9 * 3.90) / 22, places=9)
+        self.assertEqual(f["effrAdj"], 0.0)
+
+    def test_decided_change_is_used_instead_of_the_futures_estimate(self):
+        # 会合（12/9）で +0.25 が決まり、誘導目標には出ているが、FF金利の実績にはまだ出ていない
+        # → 先物から解いた推定（4.1536…）ではなく、決定そのもの（3.90 + 0.25）を出発点にする
+        bundle = ff_bundle("2026-12-09", 3.90, self.IMPLIED)
+        bundle["forecast_series"].update(target_range(("2026-12-09", 3.75), ("2026-12-10", 4.0)))
+        f = derive.compute_ff_path(bundle, "2026-12-10")
+        self.assertAlmostEqual(f["effr"], 4.15, places=9)
+        self.assertEqual(f["effrAdj"], 0.25)
+        self.assertEqual(f["meetings"][0]["date"], "2027-01-27")
+        self.assertAlmostEqual(f["meetings"][0]["rStart"], 4.15, places=9)
+        self.assertAlmostEqual(f["delta12m"], (4.30 - 4.15) * 100, places=9)   # 12ヶ月の織り込みも今の水準から
+
+    def test_unchanged_target_still_uses_the_futures_estimate(self):
+        # 誘導目標が動いていない（据え置きか、データがまだ更新されていないだけかは分からない）
+        # → これまでどおり先物から解く
+        bundle = ff_bundle("2026-12-09", 3.90, self.IMPLIED)
+        bundle["forecast_series"].update(target_range(("2026-12-09", 3.75), ("2026-12-10", 3.75)))
+        f = derive.compute_ff_path(bundle, "2026-12-10")
+        self.assertEqual((f["effr"], f["effrAdj"]), (3.90, 0.0))
         self.assertAlmostEqual(f["meetings"][0]["rStart"], (31 * 4.08 - 9 * 3.90) / 22, places=9)
 
     def test_meeting_already_reflected_in_effr(self):

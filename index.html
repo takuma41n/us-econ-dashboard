@@ -717,6 +717,10 @@ function fxError(id, msg) {
 }
 
 const pp = (v, d = 2) => `${v >= 0 ? "+" : ""}${v.toFixed(d)}`;
+/* FF金利の横に付ける注記。FOMC が金利を変えた直後、実績にまだ出ていない変更幅を足したとき
+ * だけ出す（x は derived の policy か ff_path。effrAdj は足した幅で、足していなければ 0） */
+const rateAdjNote = (x, open = "（", close = "）") =>
+  (x.effrAdj ? `${open}決定済みの${pp(x.effrAdj)}ptを含む${close}` : "");
 
 /* 以下の描画関数の chips は、入力データの鮮度のチップ（inputChips の結果）。
  * 判定の文言（label）と色（cls: good=緑 / bad=赤 / 空=色なし）は derive.py が付けている。 */
@@ -808,7 +812,7 @@ function renderFFPathCard(f, chips = "") {
     <svg class="spark" preserveAspectRatio="none"></svg>
     <div class="card-delta"><span class="dir">${dir}${moves ? ` 25bp×約${moves}回分` : ""}</span></div>
     ${meetingLines}
-    <div class="card-release">先物価格 ${fmtReleaseDate(f.asOf)}時点${f.stale ? "（キャッシュ）" : ""} ・ FF金利 ${f.effr.toFixed(2)}%</div>`);
+    <div class="card-release">先物価格 ${fmtReleaseDate(f.asOf)}時点${f.stale ? "（キャッシュ）" : ""} ・ FF金利 ${f.effr.toFixed(2)}%${rateAdjNote(f)}</div>`);
   drawSpark(document.querySelector("#fx-ffpath .spark"), FF_SPARK, f.points);
 }
 
@@ -886,7 +890,7 @@ function renderBreakdown(fx, nc, ffp) {
     <table class="bd-table">
       <thead><tr><th>成分</th><th>値</th><th>重み</th><th>寄与</th></tr></thead>
       <tbody>
-        <tr><td>テイラールール差（あるべき金利 ${p.istar.toFixed(2)}% − FF金利 ${p.effr.toFixed(2)}%）</td>
+        <tr><td>テイラールール差（あるべき金利 ${p.istar.toFixed(2)}% − FF金利 ${p.effr.toFixed(2)}%${rateAdjNote(p, "、", "")}）</td>
             <td>${pp(p.taylorGap)}pp</td><td>40%</td><td>${pp(c1, 0)}</td></tr>
         <tr><td>市場織り込み（2年債 − FF金利）</td>
             <td>${pp(p.mkt)}pp</td><td>40%</td><td>${pp(c2, 0)}</td></tr>
@@ -1012,6 +1016,8 @@ function renderBreakdown(fx, nc, ffp) {
     r*=0.5%（固定の仮定）、u*=CBO自然失業率（NROU）、u=失業率。
     3ヶ月年率・6ヶ月年率・前年比は、指数水準を日付で突き合わせて計算する
     （統計が公表されなかった月があっても期間がずれない）。
+    FF金利は実績（EFFR）。実績は1営業日遅れて公表されるので、FOMC が金利を変えた直後の1〜2日は、
+    誘導目標（上限と下限の中心）の変更幅を実績に足した値を使い、「決定済みの+0.25ptを含む」のように表示する。
     金利の織り込みは「FF金利先物の織り込みパス」カードに表示
     （ZQ先物は当該月のEFFR日次平均で決済されるため含意金利=100−価格）。
     会合ごとの確率は、会合前の金利から会合後の金利を1会合ずつ解いて求める。
