@@ -14,7 +14,9 @@ on:
     branches: [main]
 
 permissions:
-  contents: read
+  # write は、履歴（data-history ブランチ）へのプッシュに使う。使うのは「Record history」の
+  # ステップだけで、リポジトリが非公開のときにしか動かない
+  contents: write
   pages: write
   id-token: write
 
@@ -37,9 +39,13 @@ jobs:
       WRANGLER_VERSION: "4.171.1"
     steps:
       - uses: actions/checkout@v7
+        with:
+          # トークンを .git/config に残さない（後のステップで動かす外部のツールから読めないように）。
+          # プッシュが必要な「Record history」には、そのステップでだけトークンを渡す
+          persist-credentials: false
 
       - name: Run tests
-        # 取得の再試行、前回分の引き継ぎ、通知のテスト（外部には接続しない）
+        # 計算、取得の再試行、前回分の引き継ぎ、通知、履歴のテスト（外部には接続しない）
         run: python3 -m unittest discover -s tests -v
 
       - name: Restore previous data from cache
@@ -87,6 +93,62 @@ jobs:
         env:
           FRED_API_KEY: ${{ secrets.FRED_API_KEY }}
         run: python3 fetch_data.py --out _site/data.json --prev prev_data.json
+
+      # ── 履歴（1日1行の記録）を data-history ブランチに貯める ──
+      # data.json は毎回上書きされるので、スコアの推移や統計の改定を後から見られるように、
+      # その日の値を別のブランチに貯め、直近の分を history.json として画面に渡す。
+      # 履歴には第三者のデータ（株価指数など）に由来する値が入るので、リポジトリが非公開の
+      # ときだけ動かす。公開の間は、このステップは必ず飛ばされる（history.json も作られない）。
+      # 失敗しても、データの更新とデプロイは止めない。
+      - name: Record history
+        id: history
+        if: github.event.repository.private
+        continue-on-error: true
+        timeout-minutes: 3
+        env:
+          GH_TOKEN: ${{ github.token }}
+          HISTORY_BRANCH: data-history
+        run: |
+          remote="${HISTORY_REMOTE:-https://github.com/${GITHUB_REPOSITORY}.git}"
+          # トークンは、このステップの git の通信にだけ渡す（.git/config には残さない）
+          auth="AUTHORIZATION: basic $(printf 'x-access-token:%s' "$GH_TOKEN" | base64 -w 0)"
+          gitr() { git -c "http.https://github.com/.extraheader=${auth}" "$@"; }
+
+          # ブランチがあるかを確かめる（終了コード 0=ある、2=無い、それ以外=確認できない）
+          status=0
+          gitr ls-remote --exit-code --heads "$remote" "$HISTORY_BRANCH" > /dev/null 2>&1 || status=$?
+          if [ "$status" -eq 0 ]; then
+            gitr clone --quiet --depth 1 --single-branch --branch "$HISTORY_BRANCH" "$remote" _history
+          elif [ "$status" -eq 2 ]; then
+            echo "履歴のブランチ（${HISTORY_BRANCH}）がまだ無いので、新しく作ります"
+            git init --quiet --initial-branch "$HISTORY_BRANCH" _history
+            git -C _history remote add origin "$remote"
+            printf '%s\n' "# data-history" "" \
+              "ダッシュボードの毎日の記録（history.py が1日1行で追記する）。手で編集しない。" \
+              > _history/README.md
+          else
+            # 通信や認証の失敗を「ブランチが無い」と取り違えて、空の履歴から作り直さない
+            echo "履歴のブランチを確認できませんでした（git の終了コード ${status}）"
+            exit 1
+          fi
+
+          python3 history.py --data _site/data.json --dir _history --out _site/history.json
+
+          cd _history
+          git add -A
+          if git diff --cached --quiet; then
+            echo "履歴に変更はありません"
+            exit 0
+          fi
+          git -c user.name="github-actions[bot]" \
+              -c user.email="41898282+github-actions[bot]@users.noreply.github.com" \
+              commit --quiet -m "history: $(date -u +%F)"
+          gitr push --quiet origin "HEAD:${HISTORY_BRANCH}"
+          echo "履歴を記録しました"
+
+      - name: Warn if recording history failed
+        if: steps.history.outcome == 'failure'
+        run: echo "::warning::履歴の記録に失敗しました（データの更新とデプロイには影響ありません）。原因は「Record history」のログを見てください"
 
       - name: Assemble site
         run: cp index.html _site/
