@@ -35,7 +35,9 @@ def series_info(bundle):
     渡ってくる（画面と同じ定義を使う）。
     """
     defs = (bundle.get("meta") or {}).get("series") or []
-    return {d["id"]: (d.get("short") or d["name"], d["fmt"], d["freq"]) for d in defs}
+    # notify: False の系列（週に何度も更新されるもの）は通知しない
+    return {d["id"]: (d.get("short") or d["name"], d["fmt"], d["freq"])
+            for d in defs if d.get("notify", True)}
 
 
 def fmt_value(fmt, v):
@@ -44,6 +46,8 @@ def fmt_value(fmt, v):
         return f"{x:+g}万人"
     if fmt == "man":     # 件 → 万件
         return f"{round(v / 10000, 1):g}万件"
+    if fmt == "num":     # 単位なしの指数
+        return f"{round(v, 2):g}"
     return f"{round(v, 1):g}%"
 
 

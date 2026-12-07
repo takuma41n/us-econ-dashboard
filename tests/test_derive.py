@@ -611,6 +611,89 @@ class RatesTest(unittest.TestCase):
         json.dumps(rates, allow_nan=False)
 
 
+def _months(start_ym, values, skip=()):
+    """start_ym からの月次の観測値。skip の月は欠損にする（値は消費する）。"""
+    out = []
+    y, m = int(start_ym[:4]), int(start_ym[5:7])
+    for v in values:
+        ym = f"{y:04d}-{m:02d}"
+        if ym not in skip:
+            out.append({"date": ym + "-01", "value": v})
+        y, m = (y + 1, 1) if m == 12 else (y, m + 1)
+    return out
+
+
+class CardExtrasTest(unittest.TestCase):
+    """実績カードの下に足す行（総合の前年比、25〜54歳の就業率）。"""
+
+    def bundle(self, core_yoy=2.6, levels=None, core_id="CPILFESL", head_id="CPIAUCSL"):
+        # 総合の指数水準: 2025-10 から13ヶ月。前年比は 103/100 − 1 = 3.0%
+        if levels is None:
+            levels = _months("2025-10", [100.0] * 12 + [103.0])
+        return {"series": {core_id: {"observations": [{"date": "2026-09-01", "value": 2.5},
+                                                      {"date": "2026-10-01", "value": core_yoy}]}},
+                "forecast_series": {head_id: {"observations": levels}}}
+
+    def test_headline_next_to_core(self):
+        got = derive.compute_cards(self.bundle())["CPILFESL"]
+        self.assertEqual(got, {"id": "CPIAUCSL", "name": "総合CPI", "value": 3.0, "approx": False,
+                               "note": "コアより 0.4pt 高い"})
+        got = derive.compute_cards(self.bundle(core_id="PCEPILFE", head_id="PCEPI"))
+        self.assertEqual((got["PCEPILFE"]["name"], got["PCEPILFE"]["id"]), ("総合PCE", "PCEPI"))
+        self.assertIsNone(got["CPILFESL"])
+
+    def test_gap_uses_the_numbers_shown_on_screen(self):
+        # コア 2.96 → 画面は 3.0%。総合も 3.0% なので「同じ」
+        self.assertEqual(derive.compute_cards(self.bundle(core_yoy=2.96))["CPILFESL"]["note"], "コアと同じ")
+        # コア 3.26 → 画面は 3.3%。総合 3.0% は 0.3pt 低い
+        self.assertEqual(derive.compute_cards(self.bundle(core_yoy=3.26))["CPILFESL"]["note"],
+                         "コアより 0.3pt 低い")
+
+    def test_headline_is_approximate_when_the_base_month_is_missing(self):
+        # 前年同月（2025-10）が欠損 → その前の月を基準に、実際の月数（13ヶ月）で年率換算した概算
+        levels = _months("2025-09", [100.0] * 13 + [103.0], skip=("2025-10",))
+        got = derive.compute_cards(self.bundle(levels=levels))["CPILFESL"]
+        self.assertTrue(got["approx"])
+        self.assertAlmostEqual(got["value"], round((1.03 ** (12 / 13) - 1) * 100, 1), places=9)
+
+    def test_headline_needs_the_same_month_as_the_card(self):
+        # 総合がまだ前の月までしか無い → 違う月の値を並べない
+        levels = _months("2025-09", [100.0] * 12 + [103.0])
+        self.assertIsNone(derive.compute_cards(self.bundle(levels=levels))["CPILFESL"])
+        # 総合のほうが新しい月を持っていても、カードと同じ月の値を使う
+        levels = _months("2025-10", [100.0] * 12 + [103.0, 110.0])
+        self.assertEqual(derive.compute_cards(self.bundle(levels=levels))["CPILFESL"]["value"], 3.0)
+        # 1年前が無ければ出さない
+        levels = _months("2026-05", [100.0] * 5 + [103.0])
+        self.assertIsNone(derive.compute_cards(self.bundle(levels=levels))["CPILFESL"])
+
+    def test_prime_age_employment_next_to_participation(self):
+        b = {"series": {"CIVPART": {"observations": _months("2026-10", [61.9, 61.8])}},
+             "forecast_series": {"LNS12300060": {"observations": _months("2026-09", [80.44, 80.65, 80.7])}}}
+        self.assertEqual(derive.compute_cards(b)["CIVPART"],
+                         {"id": "LNS12300060", "name": "25〜54歳の就業率", "value": 80.7, "approx": False,
+                          "note": "前回 80.7%"})
+        # 月がそろっていなければ出さない
+        b["forecast_series"]["LNS12300060"]["observations"].pop()
+        self.assertIsNone(derive.compute_cards(b)["CIVPART"])
+
+    def test_nothing_to_add(self):
+        self.assertEqual(derive.compute_cards({}), {"PCEPILFE": None, "CPILFESL": None, "CIVPART": None})
+        self.assertEqual(derive.derive({}, TODAY)["cards"],
+                         {"PCEPILFE": None, "CPILFESL": None, "CIVPART": None})
+
+    def test_broken_input_does_not_stop_the_rest(self):
+        b = synthetic_bundle.build()
+        b["series"]["CIVPART"] = {"observations": [{"date": "2026-11-01"}]}   # value が無い
+        b["forecast_series"]["LNS12300060"] = {"observations": [{"date": "2026-10-01", "value": None},
+                                                                {"date": "2026-11-01", "value": None}]}
+        with mock.patch("builtins.print") as printed:
+            got = derive.derive(b, TODAY)
+        self.assertEqual(got["cards"], {})
+        self.assertIsNotNone(got["forecast"]["policy"])
+        self.assertIn("cards", printed.call_args[0][0])
+
+
 class DeriveTest(unittest.TestCase):
     def test_empty_bundle(self):
         got = derive.derive({}, TODAY)

@@ -46,6 +46,10 @@ DECOMP_MOVE_MIN = 0.10   # 10年債利回りの1ヶ月の変化がこの幅（pt
 DECOMP_LEAD_SHARE = 0.65 # 変化のうち、この割合以上を占めた側を「主導」とする
 RATES_KEYS = ("curve", "decomp", "termPremium", "fwdInflation")
 
+# 実績カードの下に足す行。（カードの系列ID、並べる系列ID、表示名）
+HEADLINE_OF = (("PCEPILFE", "PCEPI", "総合PCE"), ("CPILFESL", "CPIAUCSL", "総合CPI"))
+PRIME_AGE = ("CIVPART", "LNS12300060", "25〜54歳の就業率")
+
 
 # ── 小道具 ────────────────────────────────────────────────
 
@@ -666,6 +670,42 @@ def compute_rates(bundle):
     }
 
 
+# ── 実績カードの下に足す行（総合インフレ・25〜54歳の就業率） ──
+
+def compute_cards(bundle):
+    """実績カードの下に足す行。{カードの系列ID: {"id", "name", "value", "approx", "note"} か None}。
+
+    コアCPI・コアPCE のカードには総合の前年比（指数水準から計算。基準月が欠けていれば概算）、
+    労働参加率のカードには25〜54歳の就業率を並べる。どちらも、カードの最新月と同じ月の値が
+    あるときだけ出す（違う月の値を並べない）。value は画面に出す桁（小数1桁）に丸めてある。
+    """
+    series, fs = bundle.get("series") or {}, bundle.get("forecast_series") or {}
+    out = {}
+    for card_id, sid, name in HEADLINE_OF:
+        out[card_id] = None
+        card, levels = _obs(series.get(card_id)), _obs(fs.get(sid))
+        if not card or not levels:
+            continue
+        upto = [o for o in levels if o["date"] <= card[-1]["date"]]
+        if not upto or upto[-1]["date"] != card[-1]["date"]:
+            continue
+        yoy = annualized_at(upto, 12)
+        if yoy is None:
+            continue
+        value = _round_half_up(yoy["value"], 1)
+        gap = round(value - _round_half_up(card[-1]["value"], 1), 1)  # 画面に出る数字どうしの差
+        note = "コアと同じ" if gap == 0 else f"コアより {abs(gap):.1f}pt {'高い' if gap > 0 else '低い'}"
+        out[card_id] = {"id": sid, "name": name, "value": value, "approx": yoy["approx"], "note": note}
+
+    card_id, sid, name = PRIME_AGE
+    out[card_id] = None
+    card, obs = _obs(series.get(card_id)), _obs(fs.get(sid))
+    if card and len(obs) >= 2 and obs[-1]["date"] == card[-1]["date"]:
+        out[card_id] = {"id": sid, "name": name, "value": _round_half_up(obs[-1]["value"], 1),
+                        "approx": False, "note": f"前回 {_round_half_up(obs[-2]['value'], 1):.1f}%"}
+    return out
+
+
 # ── 国債入札 ──────────────────────────────────────────────
 
 def compute_auction(term, today):
@@ -721,6 +761,7 @@ def derive(bundle, today=None):
         "ff_path": _guard("ff_path", lambda: compute_ff_path(bundle, today), None),
         "daily": _guard("daily", lambda: compute_daily(bundle), {k: None for k in DAILY_SERIES}),
         "rates": _guard("rates", lambda: compute_rates(bundle), {k: None for k in RATES_KEYS}),
+        "cards": _guard("cards", lambda: compute_cards(bundle), {}),
         "auctions": _guard("auctions", lambda: compute_auctions(bundle, today),
                            {k: None for k in AUCTION_TERMS}),
     }

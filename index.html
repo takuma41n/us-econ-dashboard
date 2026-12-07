@@ -274,6 +274,8 @@
  * fetch_data.py の SERIES_DEFS の1か所にある）。data.json を読み込んだときに入る。
  *   cat: 画面のセクション   freq: m=月次 w=週次 q=四半期   fmt: 値の書式
  *   goodWhenDown: 前回比が下がったとき「良い（緑）」とみなすか
+ *   dec: 小数の桁数（省略時1）   dateSuffix: 日付の後ろの言葉（省略時「時点」）
+ *   prevLabel: 1つ前の値の呼び名（省略時「前回」）
  */
 let SERIES = [];
 /* freq → スパークラインに描く点数 */
@@ -292,7 +294,7 @@ function toDisplay(s, v) {
 }
 function displayUnit(s) {
   if (s.unit != null) return s.unit;   // 単位を直接指定した擬似シリーズ（スコアの推移など）
-  return s.fmt === "man10" ? "万人" : s.fmt === "man" ? "万件" : "%";
+  return s.fmt === "man10" ? "万人" : s.fmt === "man" ? "万件" : s.fmt === "num" ? "" : "%";
 }
 function deltaUnit(s) {
   return s.fmt === "pct" ? "pt" : displayUnit(s);
@@ -452,6 +454,7 @@ function buildCards(defs) {
         </div>
         <div class="card-meta">${s.note || "&nbsp;"}</div>
         <div class="card-delta">&nbsp;</div>
+        <div class="card-sub card-extra" hidden></div>
         <div class="card-release" hidden></div>
         <svg class="spark" preserveAspectRatio="none"></svg>`;
       card.addEventListener("click", (e) => {
@@ -523,10 +526,17 @@ function drawSpark(svg, s, obs) {
 /* ── カード更新 ── */
 const lastPayloads = {};   // 予測セクションが公開日等を再利用する
 
-function renderCard(s, payload) {
+/* extra は、カードの下に足す1行（derived.cards の1系列分。総合の前年比など。無ければ出さない） */
+function renderCard(s, payload, extra) {
   const card = cards[s.id];
   lastPayloads[s.id] = payload;
   card.classList.remove("loading");
+  const extraEl = card.querySelector(".card-extra");
+  extraEl.hidden = !extra;
+  extraEl.innerHTML = extra
+    ? `${extra.name} <span class="nw">${extra.value.toFixed(1)}%</span>`
+      + `<span class="nw">（${extra.approx ? "概算・" : ""}${extra.note}）</span>`
+    : "";
   const obs = payload.observations;
   if (!obs || obs.length === 0) {
     card.querySelector(".card-delta").innerHTML = `<span class="err">データなし</span>`;
@@ -539,7 +549,7 @@ function renderCard(s, payload) {
   card.querySelector(".card-value").textContent = val;
   card.querySelector(".card-unit").textContent = unit;
 
-  let meta = `${fmtDate(s, latest.date)}時点`;
+  let meta = `${fmtDate(s, latest.date)}${s.dateSuffix || "時点"}`;
   if (s.note) meta += ` ・ ${s.note}`;
   // 前年同月の統計が欠損している月は、fetch_data.py が指数水準から補った概算値
   if (latest.approx) meta += `<span class="chip" title="前年同月の統計が公表されていないため、その前の月を基準に年率換算した概算値">概算</span>`;
@@ -547,17 +557,19 @@ function renderCard(s, payload) {
   card.querySelector(".card-meta").innerHTML = meta;
 
   if (prev) {
-    const diff = Math.round((toDisplay(s, latest.value) - toDisplay(s, prev.value)) * 10) / 10;
+    const dec = s.dec ?? 1, p = 10 ** dec;
+    const diff = Math.round((toDisplay(s, latest.value) - toDisplay(s, prev.value)) * p) / p;
     const [pv, pu] = fmtValue(s, prev.value);
+    const prevText = `　${s.prevLabel || "前回"} ${pv}${pu}`;
     if (diff === 0) {
       card.querySelector(".card-delta").innerHTML =
-        `<span class="dir">→ 変わらず</span>　前回 ${pv}${pu}`;
+        `<span class="dir">→ 変わらず</span>${prevText}`;
     } else {
       const improving = s.goodWhenDown ? diff < 0 : diff > 0;
       const arrow = diff > 0 ? "▲" : "▼";
       card.querySelector(".card-delta").innerHTML =
-        `<span class="dir ${improving ? "good" : "bad"}">${arrow} ${Math.abs(diff).toFixed(1)}${deltaUnit(s)}</span>` +
-        `　前回 ${pv}${pu}`;
+        `<span class="dir ${improving ? "good" : "bad"}">${arrow} ${Math.abs(diff).toFixed(dec)}${deltaUnit(s)}</span>` +
+        prevText;
     }
   }
 
@@ -1549,9 +1561,10 @@ async function loadAll(force) {
     const bundle = result.bundle;
     buildCards(bundle.meta.series);
     for (const k of Object.keys(lastPayloads)) delete lastPayloads[k];
+    const extras = bundle.derived.cards || {};
     for (const s of SERIES) {
       const payload = bundle.series[s.id];
-      if (payload) renderCard(s, payload);
+      if (payload) renderCard(s, payload, extras[s.id]);
       else renderError(s);
     }
     renderForecast(bundle);

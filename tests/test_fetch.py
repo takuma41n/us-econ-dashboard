@@ -330,14 +330,21 @@ class BuildBundleTest(FetchTestCase):
         defs = bundle["meta"]["series"]
         self.assertEqual([d["id"] for d in defs], CARD_IDS)
         self.assertEqual([(d["id"], d["units"], d["months"]) for d in defs], fetch_data.SERIES)
+        required = {"cat", "fmt", "freq", "goodWhenDown", "id", "months", "name", "note", "short", "units"}
+        optional = {"dec", "dateSuffix", "prevLabel", "notify", "optional"}   # 必要な系列だけに付ける項目
         for d in defs:
-            self.assertEqual(sorted(d), ["cat", "fmt", "freq", "goodWhenDown", "id", "months",
-                                         "name", "note", "short", "units"])
+            self.assertTrue(required <= set(d), d["id"])
+            self.assertTrue(set(d) <= required | optional, d["id"])
+            self.assertIn(d["fmt"], ("pct", "man10", "man", "num"), d["id"])
+            self.assertIn(d["freq"], ("m", "w", "q"), d["id"])
+        # 表示できなければ更新を中断する系列（最初からある7つ）は変えていない
+        self.assertEqual([d["id"] for d in defs if not d.get("optional")],
+                         ["PCEPILFE", "CPILFESL", "UNRATE", "PAYEMS", "ICSA", "ECIWAG", "CES0500000003"])
         # スコアや判定は derive.py の結果がそのまま入る
         derived = bundle["derived"]
         self.assertEqual(derived["today"], "2026-12-07")
         self.assertEqual(sorted(derived),
-                         ["auctions", "daily", "ff_path", "forecast", "params", "rates", "today"])
+                         ["auctions", "cards", "daily", "ff_path", "forecast", "params", "rates", "today"])
         self.assertEqual(sorted(derived["forecast"]),
                          ["labor", "market", "momentum", "nikkei", "policy", "wage"])
         json.dumps(bundle, allow_nan=False)   # NaN や無限大が混ざると画面で読めない
@@ -377,6 +384,24 @@ class BuildBundleTest(FetchTestCase):
         with self.assertRaises(SystemExit) as cm:
             self.build(None)
         self.assertIn("CPILFESL", str(cm.exception))
+
+    def test_optional_card_series_without_previous_data_is_left_out(self):
+        # 後から足した補助的なカード（optional）は、取れず前回分も無くても更新を止めない。
+        # 初めて足した回（前回の data.json にその系列が無い）に取得が失敗した場合がこれに当たる
+        self.web.fail["NFCI:lin"] = lambda: http_error(502)
+        prev = make_prev()
+        del prev["series"]["NFCI"]
+        bundle = self.build(prev)
+        self.assertNotIn("NFCI", bundle["series"])
+        self.assertEqual(list(bundle["series"]), [sid for sid in CARD_IDS if sid != "NFCI"])
+        self.assertIn("NFCI", [d["id"] for d in bundle["meta"]["series"]])   # カードは「取得エラー」で出る
+        self.assertEqual(fetch_data.carried_over(bundle), [])
+
+    def test_optional_card_series_is_carried_over_when_previous_data_exists(self):
+        self.web.fail["GDPNOW:lin"] = lambda: http_error(502)
+        bundle = self.build(make_prev())
+        self.assertTrue(bundle["series"]["GDPNOW"]["stale"])
+        self.assertEqual(fetch_data.carried_over(bundle), ["GDPNOW"])
 
     def test_previous_data_with_other_units_is_not_carried_over(self):
         self.web.fail["CPILFESL:pc1"] = lambda: http_error(502)
