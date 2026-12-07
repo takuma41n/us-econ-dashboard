@@ -175,6 +175,7 @@ fetch_data.py  取得（FRED・クリーブランド連銀・Yahoo Finance・財
                derived     … 計算結果
         ↓
 index.html     表示するだけ（計算はしない）      notify_update.py  新しい値が出た系列を通知
+                                                 history.py        その日の値を履歴に貯める（非公開化の後）
 ```
 
 - 計算は `derive.py` の1か所だけにあります。通信もファイルの読み書きもしない関数なので、
@@ -192,6 +193,34 @@ index.html     表示するだけ（計算はしない）      notify_update.py 
   python3 fetch_data.py --rederive data.json --today 2026-12-10 --out /tmp/data.json
   ```
   画面のほうは、URL に `?today=2026-12-10` を付けると残り日数と古さの警告の「今日」を上書きできます
+
+## 履歴（スコアの推移・統計の改定）
+
+`data.json` は実行のたびに上書きされるので、「1ヶ月前のスコアはいくつだったか」「雇用者数は後から
+どう改定されたか」が分かりません。そこで、その日の値を1日1行で貯めます（`history.py`）。
+
+**リポジトリを非公開にするまでは動きません。** 履歴には第三者のデータ（株価指数など）に由来する値が
+入るので、ワークフローの「Record history」は、リポジトリが非公開のときだけ実行されます。公開の間は
+`history.json` も作られず、画面は今までどおりです。
+
+- 貯める場所: `data-history` ブランチ（`main` の履歴をデータのコミットで埋めないため。無ければ
+  ワークフローが作る）
+  - `history/2026.jsonl` … 1日1行。各スコアと判定、FF先物の含意金利と会合ごとの織り込み、各系列の
+    最新値、ナウキャスト、実質金利・ハイイールド債・入札の判定。同じ日に何度実行しても1行で、
+    値が変わったときだけ書き換える
+  - `vintages/PAYEMS.jsonl` … 雇用者数（前月差）の直近3ヶ月。値が変わったときだけ1行足す
+- 画面に渡す分: 直近400日のスコアの推移と、雇用者数の改定を `history.json` にまとめてサイトに置く
+  - ゲージのカードに、スコアの推移と「1ヶ月前 → 現在」を表示（1ヶ月分たまるまでは「記録中」）
+  - FF先物のカードに、12ヶ月の織り込みの「1ヶ月前 → 現在」を表示
+  - 雇用者数のカードに、直近の発表で改定された月の「改定前 → 改定後」を表示
+- 履歴の記録に失敗しても、データの更新とデプロイは止めません（実行結果のページに警告が出る）。
+  ブランチがあるか確認できないときは、空の履歴から作り直さずに止まります
+- 貯めた記録を読むには:
+  ```bash
+  git fetch origin data-history
+  git show origin/data-history:history/2026.jsonl | tail -n 3
+  ```
+- ローカル（serve.py）には履歴が無いので、推移は表示されません
 
 ## 閲覧を本人だけに制限する（Cloudflare への移行・準備中）
 
@@ -289,7 +318,7 @@ python3 -m unittest discover -s tests -v
 ```
 
 計算（スコア・判定・FOMC の確率・入札の需要判定）、取得のやり直し、前回分の引き継ぎ、通知の文面、
-ローカルサーバーの応答を確かめます（外部には接続しません）。
+ローカルサーバーの応答、履歴の記録を確かめます（外部には接続しません）。
 
 - 更新のワークフローでは、データ取得の前に実行し、通らなければデプロイしません
 - プルリクエストでも実行します（`.github/workflows/tests.yml`。取得やデプロイはしません）
@@ -328,7 +357,9 @@ serve.py             # ローカル用ミニサーバー（Python標準ライブ
 config.json          # あなたのAPIキー（各自作成・コミットしない）
 config.example.json  # 設定のひな形
 notify_update.py     # 指標更新時のntfy.shプッシュ通知（GitHub Actions用）
+history.py           # 毎日の記録を貯める（data-history ブランチ）→ history.json 生成。非公開化の後に動く
 tests/test_derive.py # derive.py のテスト（計算と判定の境目）
+tests/test_history.py # history.py のテスト（1日1行・改定の記録・画面に渡す分）
 tests/test_fetch.py  # fetch_data.py のテスト（取得のやり直し・前回分の引き継ぎ）
 tests/test_notify.py # notify_update.py のテスト（通知の文面・開く URL）
 tests/test_serve.py  # serve.py のテスト（保存してあるデータの使い回し・配るファイル）

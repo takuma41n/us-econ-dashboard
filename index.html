@@ -291,13 +291,16 @@ function toDisplay(s, v) {
   return Math.round(scaled * p) / p;
 }
 function displayUnit(s) {
+  if (s.unit != null) return s.unit;   // 単位を直接指定した擬似シリーズ（スコアの推移など）
   return s.fmt === "man10" ? "万人" : s.fmt === "man" ? "万件" : "%";
 }
 function deltaUnit(s) {
   return s.fmt === "pct" ? "pt" : displayUnit(s);
 }
 function fmtValue(s, v) {
-  return [toDisplay(s, v).toFixed(s.dec ?? 1), displayUnit(s)];
+  const d = toDisplay(s, v);
+  // signed: プラスにも符号を付ける（スコアなど、0をはさんで上下する値）
+  return [(s.signed && d > 0 ? "+" : "") + d.toFixed(s.dec ?? 1), displayUnit(s)];
 }
 function fmtDate(s, iso) {
   const [y, m, d] = iso.split("-").map(Number);
@@ -1283,6 +1286,74 @@ async function loadBundle(force) {
   return { bundle: data };
 }
 
+/* ── 履歴（スコアの推移・雇用者数の改定） ──
+ * history.json は、毎日の記録（history.py が貯めたもの）のうち画面で使う分。
+ * 履歴を貯めていない間（サイトを非公開にする前や、手元の serve.py）は存在しないので、
+ * 無ければ何も足さない（エラーにもしない）。
+ */
+const HISTORY_GAUGES = [
+  // [カードID, history.json の scores のキー, 表示の桁数, 単位]
+  ["fx-policy",   "policy",   0, ""],
+  ["fx-momentum", "momentum", 2, "pp"],
+  ["fx-labor",    "labor",    0, ""],
+  ["fx-wage",     "wage",     2, "pp"],
+  ["fx-market",   "market",   0, ""],
+  ["fx-nikkei",   "nikkei",   0, ""],
+];
+
+async function loadHistory() {
+  try {
+    const res = await fetch("history.json", { cache: "no-store" });
+    if (!res.ok) return null;
+    const h = await res.json();
+    return h && h.scores ? h : null;
+  } catch {
+    return null;
+  }
+}
+
+/* 「1ヶ月前 → 現在」の1行。1ヶ月前の記録がまだ無い間は、記録を始めた日を出す */
+function historyLine(series, spec, firstDate) {
+  const pts = series.points;
+  if (!pts.length) return "";
+  const text = v => fmtValue(spec, v).join("");
+  const now = pts[pts.length - 1];
+  return series.monthAgo
+    ? `1ヶ月前（${fmtReleaseDate(series.monthAgo.date)}）${text(series.monthAgo.value)} → 現在 ${text(now.value)}`
+    : `推移は ${fmtReleaseDate(firstDate || pts[0].date)} から記録中`;
+}
+
+function renderHistory(h) {
+  for (const [id, key, dec, unit] of HISTORY_GAUGES) {
+    const card = document.getElementById(id);
+    const series = h.scores[key];
+    // カードが「取得エラー」のとき（ゲージが無い）や、記録が無いときは足さない
+    if (!card || !series || !series.points.length || !card.querySelector(".gauge-zone")) continue;
+    const spec = { freq: "d", fmt: "num", dec, unit, signed: true };
+    card.insertAdjacentHTML("beforeend", `
+      <svg class="spark" preserveAspectRatio="none"></svg>
+      <div class="card-sub">${historyLine(series, spec, h.first_date)}</div>`);
+    drawSpark(card.querySelector(".spark"), spec, series.points);
+  }
+  const ff = h.ff_delta12m;
+  const ffCard = document.getElementById("fx-ffpath");
+  if (ff && ff.monthAgo && ffCard && ffCard.querySelector(".card-release")) {
+    const spec = { fmt: "num", dec: 0, unit: "bp", signed: true };
+    ffCard.querySelector(".card-release").insertAdjacentHTML("beforebegin",
+      `<div class="card-sub">12ヶ月の織り込み: ${historyLine(ff, spec)}</div>`);
+  }
+  // 雇用者数の改定（発表のたびに、前の2ヶ月分が改定される）
+  const payems = SERIES.find(s => s.id === "PAYEMS");
+  const revs = h.payems_revisions || [];
+  if (payems && cards.PAYEMS && revs.length) {
+    const text = v => { const [val, u] = fmtValue(payems, v); return `${val}${u}`; };
+    const parts = revs.map(r =>
+      `<span class="nw">${Number(r.date.slice(5, 7))}月分 ${text(r.old)} → ${text(r.new)}</span>`);
+    cards.PAYEMS.querySelector(".card-release").insertAdjacentHTML("beforebegin",
+      `<div class="card-sub history-rev">改定（${fmtReleaseDate(revs[0].recorded)}）: ${parts.join(" ・ ")}</div>`);
+  }
+}
+
 /* data.json が長時間作り直されていなければ、ページ上部に警告を出す。
  * 自動更新（GitHub Actions）が止まると、画面は最後の値のまま何も言わずに古くなる。
  */
@@ -1362,6 +1433,11 @@ async function loadAll(force) {
         .toLocaleString("ja-JP", { dateStyle: "short", timeStyle: "short" });
     showStaleBanner(bundle.generated_at);
     shown = true;
+    // 履歴は、あれば足す。ゲージのカードは上で描き直したので前回足した分は残っていないが、
+    // 実績カードは同じ要素を使い回すので、前回足した行を先に消す
+    for (const el of document.querySelectorAll(".history-rev")) el.remove();
+    const history = await loadHistory();
+    if (history) renderHistory(history);
   } else {
     if (!shown) sectionsEl.innerHTML = "";  // 「読み込み中」を消す
     showLoadError(result, shown);
