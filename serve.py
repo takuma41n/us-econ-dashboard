@@ -41,7 +41,7 @@ ALLOWED_SERIES = {
     # 予測セクション用
     "EFFR",            # 実効FF金利
     "NROU",            # 自然失業率（CBO）
-    "DGS1",            # 1年債利回り
+    "SAHMREALTIME",    # サームルール（リアルタイム公式値）
     "DGS2",            # 2年債利回り
     "DGS10",           # 10年債利回り
     "DFII10",          # 10年実質金利（TIPS）
@@ -247,7 +247,7 @@ class Handler(SimpleHTTPRequestHandler):
             return self.send_json(502, {"error": "fffutures_unavailable"})
 
     def handle_auctions(self, qs):
-        """米国債入札結果（財務省 Fiscal Data）のプロキシ。"""
+        """米国債入札結果（財務省 TreasuryDirect、予備に Fiscal Data）のプロキシ。"""
         force = (qs.get("refresh") or ["0"])[0] == "1"
         cached = read_cache("auctions", "treasury")
         if cached and not force and time.time() - cached["fetched_at"] < CACHE_TTL:

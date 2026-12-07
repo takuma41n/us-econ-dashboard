@@ -37,7 +37,6 @@ FORECAST_SERIES = [
     ("CPILFESL", "lin", 30),      # コアCPI指数水準 → 同上
     ("EFFR", "lin", 3),           # 実効FF金利
     ("NROU", "lin", 18),          # 自然失業率（CBO・四半期）
-    ("DGS1", "lin", 3),           # 1年債利回り
     ("DGS2", "lin", 3),           # 2年債利回り
     ("DGS10", "lin", 3),          # 10年債利回り（実質金利カードの名目分解用）
     ("DFII10", "lin", 13),        # 10年実質金利（TIPS利回り。専用カードに1年推移）
@@ -48,7 +47,16 @@ FORECAST_SERIES = [
     ("NIKKEI225", "lin", 15),     # 日経225（125日MA・52週高値・実現ボラ用）
     ("CES0500000003", "lin", 30), # 平均時給の水準 → 賃金モメンタム
     ("ECIWAG", "lin", 42),        # ECI指数水準（四半期） → 賃金モメンタム
+    ("SAHMREALTIME", "lin", 18),  # サームルール（リアルタイム公式値） → 雇用モメンタム
 ]
+
+# 取得できなくてもビルドを止めない予測用系列（index.html 側に代替計算がある）
+OPTIONAL_FORECAST_SERIES = {"SAHMREALTIME"}
+
+# 前年比カードの系列のうち、指数水準も取得しているもの。FRED の units=pc1 は
+# 前年同月が欠損していると値を返さない（例: 2025年10月分が公表されていないため、
+# 2026年10月のコアCPI前年比が出ない）ので、水準から補う。
+YOY_PATCH_SERIES = ("PCEPILFE", "CPILFESL", "CES0500000003", "ECIWAG")
 
 # ドル円（日経センチメントの円成分）。FREDのDEXJPUSは週次公表で約1週間
 # 遅れるため、ECB公式参照レートを日次で返す frankfurter.dev を使う。
@@ -73,11 +81,17 @@ YAHOO_CHART_URL = ("https://query1.finance.yahoo.com/v8/finance/chart/"
                    "{symbol}?range=5d&interval=1d")
 FF_MONTH_CODES = "FGHJKMNQUVXZ"  # 限月コード: F=1月 … Z=12月
 
-# 米財務省 Fiscal Data の国債入札結果（無認証・公式）。発表済みで未実施の
-# 入札も high_yield=null で含まれるので「次回入札」にも使える。
+# 米国債の入札結果（無認証・公式）。TreasuryDirect（財務省の入札システム）を主に使い、
+# 取得できないか古いときは Fiscal Data の auctions_query も試す。Fiscal Data は
+# 2026年10月下旬の入札分でデータセット全体の更新が止まり、単独では古さに気づけなかった。
+# どちらも発表済みで未実施の入札を含むので「次回入札」にも使える。
+TREASURYDIRECT_URL = "https://www.treasurydirect.gov/TA_WS/securities"
 AUCTIONS_URL = ("https://api.fiscaldata.treasury.gov/services/api/fiscal_service/"
                 "v1/accounting/od/auctions_query")
-AUCTION_TERMS = ("10-Year", "30-Year")  # original_security_term（リオープンも同じ値）
+AUCTION_TERMS = ("10-Year", "30-Year")  # 当初の年限（リオープンも同じ値）
+# 10年債・30年債は毎月入札がある。最新の結果がこれより古ければ取得元の停止を疑う
+# （index.html の AUCTION_STALE_DAYS と対応）
+AUCTION_STALE_DAYS = 45
 
 
 def load_api_key():
@@ -305,14 +319,86 @@ def _num(v):
         return None  # API は欠損を文字列 "null" で返す
 
 
-def fetch_auctions(days_back=400):
-    """10年債・30年債（名目、TIPS除く）の入札結果と発表済みの次回入札を返す。
+def _add_auction(terms, seen, term, date, reopening, amount, high, coupon,
+                 bid_to_cover, dealer, indirect, direct):
+    """入札1件を年限別のリストに加える。同じ年限・同じ日の入札は最初の1件だけ使う。
 
-    返り値: {"as_of", "source", "terms": {"10-Year": {"past": [...昇順],
-             "upcoming": [...]}, "30-Year": ...}}
-    落札者の内訳（dealer/indirect/direct）は競争入札落札額に占める%。
-    いずれかの年限で実施済みが3回未満なら None（呼び出し側でフォールバック）。
+    high（落札利回り）が無ければ発表済み・未実施として upcoming に入れる。
+    落札者の内訳（dealer/indirect/direct）は競争入札落札額に占める%にする。
     """
+    if not date or (term, date) in seen:
+        return
+    base = {"date": date, "reopening": reopening,
+            "amount_bn": round(amount / 1e9, 1) if amount else None}
+    if high is None:
+        seen.add((term, date))
+        terms[term]["upcoming"].append(base)
+        return
+    comp = dealer + indirect + direct
+    if comp <= 0 or bid_to_cover is None:
+        return
+    seen.add((term, date))
+    terms[term]["past"].append(dict(base,
+        high_yield=high,
+        coupon=coupon,
+        bid_to_cover=bid_to_cover,
+        dealer_pct=round(dealer / comp * 100, 1),
+        indirect_pct=round(indirect / comp * 100, 1),
+        direct_pct=round(direct / comp * 100, 1)))
+
+
+def _finish_auctions(terms, source):
+    """年限ごとに日付順へ並べ、最新入札日を添える。実施済み3回未満の年限があれば None。"""
+    for v in terms.values():
+        v["past"].sort(key=lambda r: r["date"])
+        v["upcoming"].sort(key=lambda r: r["date"])
+        v["latest_date"] = v["past"][-1]["date"] if v["past"] else None
+    if any(len(v["past"]) < 3 for v in terms.values()):
+        return None
+    return {"as_of": datetime.date.today().isoformat(), "source": source, "terms": terms}
+
+
+def _fetch_auctions_treasurydirect(days_back):
+    """TreasuryDirect から取得する。数値はすべて文字列で、未実施の項目は空文字。"""
+    def get(path, **params):
+        qs = urllib.parse.urlencode(dict(params, format="json"))
+        req = urllib.request.Request(f"{TREASURYDIRECT_URL}/{path}?{qs}", headers={
+            # サイト側がスクリプトUAを弾くことがあるためブラウザ相当を名乗る
+            "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64)",
+            "Accept": "application/json"})
+        with urllib.request.urlopen(req, timeout=30) as resp:
+            return json.loads(resp.read().decode("utf-8"))
+
+    # 実施済み（結果あり）を先に並べ、同じ入札が upcoming にも残っていたら結果を優先する
+    rows = (get("auctioned", type="Note", days=days_back)
+            + get("auctioned", type="Bond", days=days_back)
+            + get("upcoming"))
+    terms = {t: {"past": [], "upcoming": []} for t in AUCTION_TERMS}
+    seen = set()
+    for r in rows:
+        term = r.get("originalSecurityTerm")
+        if term not in terms:
+            continue
+        if r.get("inflationProtected") == "Yes" or r.get("floatingRate") == "Yes":
+            continue
+        # primaryDealerBidsAccepted などは Yes/空文字のフラグで金額ではない。
+        # 落札額は *CompetitiveParAwarded を使う（Fiscal Data の値と一致）。
+        _add_auction(
+            terms, seen, term,
+            date=(r.get("competitiveAuctionCloseDate") or "")[:10],
+            reopening=r.get("reopening") == "Yes",
+            amount=_num(r.get("offeringAmount")),
+            high=_num(r.get("highYield")),
+            coupon=_num(r.get("interestRate")),
+            bid_to_cover=_num(r.get("bidToCoverRatio")),
+            dealer=_num(r.get("primaryDealersCompetitiveParAwarded")) or 0.0,
+            indirect=_num(r.get("indirectBiddersCompetitiveParAwarded")) or 0.0,
+            direct=_num(r.get("directBiddersCompetitiveParAwarded")) or 0.0)
+    return _finish_auctions(terms, "U.S. Treasury, TreasuryDirect (Auction Query)")
+
+
+def _fetch_auctions_fiscaldata(days_back):
+    """Fiscal Data の auctions_query から取得する。欠損は文字列 "null"。"""
     since = (datetime.date.today() - datetime.timedelta(days=days_back)).isoformat()
     params = urllib.parse.urlencode({
         "filter": f"security_type:in:(Note,Bond),inflation_index_security:eq:No,"
@@ -326,35 +412,120 @@ def fetch_auctions(days_back=400):
         rows = json.loads(resp.read().decode("utf-8")).get("data", [])
 
     terms = {t: {"past": [], "upcoming": []} for t in AUCTION_TERMS}
+    seen = set()
     for r in rows:
         term = r.get("original_security_term")
         if term not in terms:
             continue
-        amount = _num(r.get("offering_amt"))
-        base = {"date": r["auction_date"],
-                "reopening": r.get("reopening") == "Yes",
-                "amount_bn": round(amount / 1e9, 1) if amount else None}
-        high = _num(r.get("high_yield"))
-        if high is None:
-            terms[term]["upcoming"].append(base)
-            continue
-        pd_, ind, dr = (_num(r.get(k)) or 0.0 for k in (
-            "primary_dealer_accepted", "indirect_bidder_accepted", "direct_bidder_accepted"))
-        comp = pd_ + ind + dr
-        if comp <= 0:
-            continue
-        terms[term]["past"].append(dict(base,
-            high_yield=high,
+        _add_auction(
+            terms, seen, term,
+            date=r.get("auction_date") or "",
+            reopening=r.get("reopening") == "Yes",
+            amount=_num(r.get("offering_amt")),
+            high=_num(r.get("high_yield")),
             coupon=_num(r.get("int_rate")),
             bid_to_cover=_num(r.get("bid_to_cover_ratio")),
-            dealer_pct=round(pd_ / comp * 100, 1),
-            indirect_pct=round(ind / comp * 100, 1),
-            direct_pct=round(dr / comp * 100, 1)))
-    if any(len(v["past"]) < 3 for v in terms.values()):
+            dealer=_num(r.get("primary_dealer_accepted")) or 0.0,
+            indirect=_num(r.get("indirect_bidder_accepted")) or 0.0,
+            direct=_num(r.get("direct_bidder_accepted")) or 0.0)
+    return _finish_auctions(
+        terms, "U.S. Treasury, Fiscal Data (Treasury Securities Auctions Data)")
+
+
+def _auctions_latest(auctions):
+    """全年限がそろっている最新入札日（年限別の最新日のうち古いほう）。無ければ ""。
+
+    latest_date を持たない古い形式（前回の data.json）にも使えるよう past から求める。
+    """
+    try:
+        return min(v["past"][-1]["date"] for v in auctions["terms"].values())
+    except (KeyError, IndexError, TypeError, ValueError):
+        return ""
+
+
+def fetch_auctions(days_back=400):
+    """10年債・30年債（名目、TIPS除く）の入札結果と発表済みの次回入札を返す。
+
+    返り値: {"as_of", "source", "terms": {"10-Year": {"past": [...昇順],
+             "upcoming": [...], "latest_date": "YYYY-MM-DD"}, "30-Year": ...}}
+    落札者の内訳（dealer/indirect/direct）は競争入札落札額に占める%。
+    TreasuryDirect → Fiscal Data の順に試し、結果が AUCTION_STALE_DAYS より古ければ
+    次の取得元も試して新しいほうを返す。どちらも使えなければ None
+    （呼び出し側でフォールバック）。
+    """
+    stale_before = (datetime.date.today()
+                    - datetime.timedelta(days=AUCTION_STALE_DAYS)).isoformat()
+    best = None
+    for fetcher in (_fetch_auctions_treasurydirect, _fetch_auctions_fiscaldata):
+        try:
+            result = fetcher(days_back)
+        except Exception:
+            result = None  # 取得元ごとの失敗は許容し、次を試す
+        if result and (best is None or _auctions_latest(result) > _auctions_latest(best)):
+            best = result
+        if best and _auctions_latest(best) >= stale_before:
+            break
+    return best
+
+
+def _month_index(iso_date):
+    return int(iso_date[:4]) * 12 + int(iso_date[5:7]) - 1
+
+
+def yoy_from_levels(levels, date, max_gap=3):
+    """指数水準の観測値（昇順）から date 時点の前年比(%)を求める。
+
+    返り値は (値, 概算かどうか)。12ヶ月前の観測が無ければ、それより前で最も近い
+    観測を基準にして実際の月数で年率換算し、概算扱いにする（index.html の
+    annualizedAt と同じ考え方）。基準が max_gap ヶ月を超えて離れる場合と、
+    date の観測が無い場合は None。
+    """
+    cur = next((o for o in levels if o["date"] == date), None)
+    if cur is None:
         return None
-    return {"as_of": datetime.date.today().isoformat(),
-            "source": "U.S. Treasury, Fiscal Data (Treasury Securities Auctions Data)",
-            "terms": terms}
+    target = _month_index(date) - 12
+    base = None
+    for o in levels:
+        if _month_index(o["date"]) > target:
+            break
+        base = o
+    if base is None or base["value"] <= 0:
+        return None
+    months = _month_index(date) - _month_index(base["date"])
+    if months > 12 + max_gap:
+        return None
+    return ((cur["value"] / base["value"]) ** (12 / months) - 1) * 100, months != 12
+
+
+def patch_yoy_from_levels(bundle):
+    """前年比系列（series）で抜けている月を、指数水準（forecast_series）から補う。
+
+    補った観測には基準月を代用した場合 approx=True を付ける（画面で「概算」と表示）。
+    返り値は [(系列ID, [補った日付, ...]), ...]。
+    """
+    patched = []
+    for sid in YOY_PATCH_SERIES:
+        yoy = (bundle.get("series") or {}).get(sid)
+        lv = (bundle.get("forecast_series") or {}).get(sid)
+        if not yoy or not lv or yoy.get("units") != "pc1" or not yoy.get("observations"):
+            continue
+        obs, levels = yoy["observations"], lv.get("observations") or []
+        have = {o["date"] for o in obs}
+        added = []
+        for o in levels:
+            if o["date"] < obs[0]["date"] or o["date"] in have:
+                continue
+            result = yoy_from_levels(levels, o["date"])
+            if result is None:
+                continue
+            entry = {"date": o["date"], "value": result[0]}
+            if result[1]:
+                entry["approx"] = True
+            added.append(entry)
+        if added:
+            yoy["observations"] = sorted(obs + added, key=lambda o: o["date"])
+            patched.append((sid, [e["date"] for e in added]))
+    return patched
 
 
 def _prev_section(prev_path, key):
@@ -404,12 +575,29 @@ def main():
     # 予測セクション用の系列（units違いの再取得があるため別名前空間に格納）
     bundle["forecast_series"] = {}
     for sid, units, months_back in FORECAST_SERIES:
-        bundle["forecast_series"][sid] = fetch(api_key, sid, units, months_back)
-        n = len(bundle["forecast_series"][sid]["observations"])
+        optional = sid in OPTIONAL_FORECAST_SERIES
+        try:
+            entry = fetch(api_key, sid, units, months_back)
+        except Exception as e:
+            if not optional:
+                raise
+            print(f"  [forecast] {sid}: 取得失敗: {e}（代替計算で表示）")
+            time.sleep(0.5)
+            continue
+        n = len(entry["observations"])
         print(f"  [forecast] {sid}: {n} obs")
         if n == 0:
-            sys.exit(f"{sid} の観測値が0件 — 異常なので中断します")
+            if not optional:
+                sys.exit(f"{sid} の観測値が0件 — 異常なので中断します")
+            time.sleep(0.5)
+            continue
+        bundle["forecast_series"][sid] = entry
         time.sleep(0.5)
+
+    # 前年同月の欠損で FRED が前年比を返さない月を、指数水準から補う
+    for sid, dates in patch_yoy_from_levels(bundle):
+        print(f"  [patch] {sid}: 前年比を指数水準から補完 "
+              f"{', '.join(d[:7] for d in dates)}")
 
     # ドル円（失敗してもビルドは止めない。クライアントがHY OASにフォールバック）
     try:
@@ -453,14 +641,21 @@ def main():
         bundle["auctions"] = fetch_auctions()
     except Exception:
         bundle["auctions"] = None
+    prev_auctions = _prev_section(args.prev, "auctions")
+    reason = "取得失敗"
+    if (bundle["auctions"] and prev_auctions
+            and _auctions_latest(prev_auctions) > _auctions_latest(bundle["auctions"])):
+        # 主な取得元が落ちて予備が古い結果しか返さないときは、前回分のほうが新しい
+        bundle["auctions"] = None
+        reason = "取得結果が前回分より古い"
     if bundle["auctions"]:
-        print("  [auctions] " + ", ".join(
-            f"{t}: {len(v['past'])}回 / 予定{len(v['upcoming'])}"
+        print(f"  [auctions] {bundle['auctions']['source']} / " + ", ".join(
+            f"{t}: {len(v['past'])}回・最新 {v['latest_date']} / 予定{len(v['upcoming'])}"
             for t, v in bundle["auctions"]["terms"].items()))
     else:
-        bundle["auctions"] = _prev_section(args.prev, "auctions")
+        bundle["auctions"] = prev_auctions
         state = "前回分を引き継ぎ" if bundle["auctions"] else "カードは縮退表示"
-        print(f"  [auctions] 取得失敗（{state}）")
+        print(f"  [auctions] {reason}（{state}）")
 
     out_dir = os.path.dirname(args.out)
     if out_dir:
