@@ -80,6 +80,7 @@
     color: var(--text-secondary);
   }
   .banner.show { display: block; }
+  .banner.warn { border-left: 4px solid var(--bad); }
   .banner strong { color: var(--text-primary); }
   .banner a { color: var(--spark-accent); }
   .banner code {
@@ -260,6 +261,7 @@
   データ出典: FRED, Federal Reserve Bank of St. Louis ／ 次回発表予想は Federal Reserve Bank of Cleveland, Inflation Nowcasting ／ FF金利先物は CME 30-Day Fed Funds futures（Yahoo Finance経由・遅延データ） ／ 国債入札は U.S. Treasury（TreasuryDirect）。実績カードをクリックするとFREDの系列ページが開きます。<br>
   This product uses the FRED® API but is not endorsed or certified by the Federal Reserve Bank of St. Louis.<br>
   色の意味: <span style="color:var(--good)">緑</span> = インフレ沈静化・雇用改善の方向 / <span style="color:var(--bad)">赤</span> = その逆。賃金指標はインフレ圧力の観点で色付けしています。<br>
+  カードの「キャッシュ」は、今回は取得できず前回取得した値を使っていること、「データ古い」は、最新の日付が古く取得元か自動更新が止まっている可能性があることを示します。<br>
   「先読み・政策バイアス」は機械的に計算した参考値です（計算式は同セクションの「内訳と計算方法」参照）。投資助言ではありません。
 </footer>
 
@@ -354,6 +356,81 @@ function fmtReleaseDate(iso) {
 }
 function daysUntil(iso) {
   return daysBetween(todayLocalISO(), iso);
+}
+/* 次回の発表日までの残り。画面のデータが古いと、予定日を過ぎていることがある */
+function untilText(iso) {
+  const days = daysUntil(iso);
+  return days > 0 ? `あと${days}日` : days === 0 ? "本日" : "予定日を過ぎました";
+}
+
+/* ── 鮮度の警告 ──
+ * 「キャッシュ」: 取得に失敗し、fetch_data.py が前回の値を引き継いだもの（stale）。
+ * 「データ古い」: 取得はできているが、最新の日付そのものが古いもの。取得元の更新が
+ *   止まっている場合や、data.json 自体が更新されていない場合に気づくために出す。
+ * 上部の警告: data.json が長時間作り直されていないとき（自動更新の停止）。
+ */
+const STALE_BUNDLE_HOURS = 18;  // data.json の生成からの時間。通常は長くても6時間おきに更新
+const STALE_DAILY_DAYS = 6;     // 日次系列・ナウキャストの最新日（連休明けは5〜6日空く）
+const STALE_FF_DAYS = 5;        // FF先物の価格の日付
+
+const chipHTML = (text, title) =>
+  `<span class="chip"${title ? ` title="${title}"` : ""}>${text}</span>`;
+const CACHE_TITLE = "今回は取得できなかったため、前回取得した値を使っています";
+
+/* 日付が today から limit 日を超えて古いか */
+const isOld = (iso, limit) => !!iso && daysBetween(iso, todayUTCISO()) > limit;
+
+/* 日付が古ければ「データ古い」チップ、そうでなければ空文字 */
+function oldChip(iso, limit) {
+  return isOld(iso, limit)
+    ? chipHTML(`データ古い（最新 ${fmtReleaseDate(iso)}）`,
+               `最新のデータが${limit}日を超えて前のものです。取得元か自動更新が止まっている可能性があります`)
+    : "";
+}
+
+/* 計算で出すカード（ゲージなど）の入力データについてのチップ。
+ * inputs は [系列ID, 表示名, 日次か] の配列。予測用の系列（fs）に無いIDは
+ * 実績カードの系列（lastPayloads）から探す。日次の系列は最新日の古さも見る。
+ * extraOld は、系列以外の入力（FF先物の価格など）で古いものの「名前 日付」。
+ */
+function inputChips(fs, inputs, extraOld = []) {
+  const old = [...extraOld];
+  let cached = false;
+  for (const [id, name, daily] of inputs) {
+    const entry = fs[id] || lastPayloads[id];
+    const obs = (entry && entry.observations) || [];
+    if (!obs.length) continue;
+    if (entry.stale) cached = true;
+    const last = obs[obs.length - 1].date;
+    if (daily && isOld(last, STALE_DAILY_DAYS)) old.push(`${name} ${fmtReleaseDate(last)}`);
+  }
+  return (old.length
+            ? chipHTML(`データ古い（${old[0]}${old.length > 1 ? " ほか" : ""}）`,
+                       `最新のデータが古くなっています: ${old.join("、")}。取得元か自動更新が止まっている可能性があります`)
+            : "")
+       + (cached ? chipHTML("キャッシュ", CACHE_TITLE) : "");
+}
+const CARD_INPUTS = {
+  "fx-policy":   [["PCEPILFE"], ["UNRATE"], ["NROU"], ["EXPINF1YR"],
+                  ["EFFR", "FF金利", true], ["DGS2", "2年債", true]],
+  "fx-momentum": [["CPILFESL"], ["PCEPILFE"]],
+  "fx-labor":    [["PAYEMS"], ["UNRATE"], ["ICSA"], ["SAHMREALTIME"]],
+  "fx-wage":     [["CES0500000003"], ["ECIWAG"]],
+  "fx-market":   [["SP500", "S&amp;P500", true], ["VIXCLS", "VIX", true],
+                  ["BAMLH0A0HYM2", "信用スプレッド", true]],
+  "fx-nikkei":   [["NIKKEI225", "日経225", true], ["VIXCLS", "VIX", true],
+                  ["USDJPY", "ドル円", true]],
+  "fx-ffpath":   [["EFFR", "FF金利", true]],
+};
+
+/* data.json が作られてからの時間。?today= で日付を上書きしているときは日付の差で数える */
+function bundleAgeHours(generatedAt) {
+  const t = Date.parse(generatedAt);
+  if (isNaN(t)) return null;
+  if (TODAY_OVERRIDE) {
+    return daysBetween(new Date(t).toISOString().slice(0, 10), TODAY_OVERRIDE) * 24;
+  }
+  return (Date.now() - t) / 3600000;
 }
 function startDate(s) {
   const d = new Date();
@@ -474,7 +551,7 @@ function renderCard(s, payload) {
   if (s.note) meta += ` ・ ${s.note}`;
   // 前年同月の統計が欠損している月は、fetch_data.py が指数水準から補った概算値
   if (latest.approx) meta += `<span class="chip" title="前年同月の統計が公表されていないため、その前の月を基準に年率換算した概算値">概算</span>`;
-  if (payload.stale) meta += `<span class="chip">キャッシュ</span>`;
+  if (payload.stale) meta += chipHTML("キャッシュ", CACHE_TITLE);
   card.querySelector(".card-meta").innerHTML = meta;
 
   if (prev) {
@@ -498,9 +575,7 @@ function renderCard(s, payload) {
     const parts = [];
     if (rel.last_date) parts.push(`公開 ${fmtReleaseDate(rel.last_date)}`);
     if (rel.next_date) {
-      const days = daysUntil(rel.next_date);
-      const when = days === 0 ? "本日" : `あと${days}日`;
-      parts.push(`<span class="next">次回 ${fmtReleaseDate(rel.next_date)}（${when}）</span>`);
+      parts.push(`<span class="next">次回 ${fmtReleaseDate(rel.next_date)}（${untilText(rel.next_date)}）</span>`);
     } else {
       parts.push("次回 未定");
     }
@@ -921,7 +996,8 @@ function fxError(id, msg) {
 
 const pp = (v, d = 2) => `${v >= 0 ? "+" : ""}${v.toFixed(d)}`;
 
-function renderPolicyCard(p) {
+/* 以下の描画関数の chips は、入力データの鮮度のチップ（inputChips の結果）。 */
+function renderPolicyCard(p, chips = "") {
   if (!p) return fxError("fx-policy");
   const [label, cls] =
       p.score < -60 ? ["強いハト（利下げ圧力）", "good"]
@@ -935,10 +1011,10 @@ function renderPolicyCard(p) {
       <span class="card-value">${p.score >= 0 ? "+" : ""}${Math.round(p.score)}</span>
     </div>
     <div class="gauge-zone"><span class="dot ${cls}"></span>${label}</div>
-    <div class="card-meta">テイラー準拠 40% + 2年債織り込み 40% + 期待インフレ 20%</div>`);
+    <div class="card-meta">テイラー準拠 40% + 2年債織り込み 40% + 期待インフレ 20%${chips}</div>`);
 }
 
-function renderMomentumCard(m) {
+function renderMomentumCard(m, chips = "") {
   if (!m) return fxError("fx-momentum");
   const s = m.score;
   let [label, cls] =
@@ -954,10 +1030,10 @@ function renderMomentumCard(m) {
       <span class="card-value">${pp(s)}</span><span class="card-unit">pp</span>
     </div>
     <div class="gauge-zone"><span class="dot ${cls}"></span>${label}</div>
-    <div class="card-meta">コアCPI・コアPCEの「3ヶ月年率 − 前年比」の平均</div>`);
+    <div class="card-meta">コアCPI・コアPCEの「3ヶ月年率 − 前年比」の平均${chips}</div>`);
 }
 
-function renderLaborCard(l) {
+function renderLaborCard(l, chips = "") {
   if (!l) return fxError("fx-labor");
   const s = l.score;
   const [label, cls] =
@@ -972,10 +1048,10 @@ function renderLaborCard(l) {
       <span class="card-value">${s >= 0 ? "+" : ""}${Math.round(s)}</span>
     </div>
     <div class="gauge-zone"><span class="dot ${cls}"></span>${label}</div>
-    <div class="card-meta">雇用者数増勢 40% + サームルール 30% + 失業保険申請 30%</div>`);
+    <div class="card-meta">雇用者数増勢 40% + サームルール 30% + 失業保険申請 30%${chips}</div>`);
 }
 
-function renderWageCard(w) {
+function renderWageCard(w, chips = "") {
   if (!w) return fxError("fx-wage");
   const s = w.score;
   const [label, cls] =
@@ -990,7 +1066,7 @@ function renderWageCard(w) {
       <span class="card-value">${pp(s)}</span><span class="card-unit">pp</span>
     </div>
     <div class="gauge-zone"><span class="dot ${cls}"></span>${label}</div>
-    <div class="card-meta">平均時給・ECI賃金の「直近年率 − 前年比」の${w.eciScore != null ? "平均" : "値（ECI取得不可）"}</div>`);
+    <div class="card-meta">平均時給・ECI賃金の「直近年率 − 前年比」の${w.eciScore != null ? "平均" : "値（ECI取得不可）"}${chips}</div>`);
 }
 
 function renderSentimentCard(id, mk, meta) {
@@ -1021,7 +1097,7 @@ const ffScenText = mt => mt.scenarios
     ? mt.scenarios.map(s => `${ffScenLabel(s.moves)} ${Math.round(s.prob * 100)}%`).join(" / ")
     : "算出不可";
 
-function renderFFPathCard(f) {
+function renderFFPathCard(f, chips = "") {
   if (!f) return fxError("fx-ffpath");
   const dir = f.delta12m > 12.5 ? "利上げ" : f.delta12m < -12.5 ? "利下げ" : "据え置き";
   const moves = Math.abs(Math.round(f.moves));
@@ -1033,7 +1109,7 @@ function renderFFPathCard(f) {
     <div class="card-value-row">
       <span class="card-value">${pp(f.delta12m, 0)}</span><span class="card-unit">bp</span>
     </div>
-    <div class="card-meta">今後12ヶ月の政策金利変化の織り込み（FF先物の含意金利）</div>
+    <div class="card-meta">今後12ヶ月の政策金利変化の織り込み（FF先物の含意金利）${chips}</div>
     <svg class="spark" preserveAspectRatio="none"></svg>
     <div class="card-delta"><span class="dir">${dir}${moves ? ` 25bp×約${moves}回分` : ""}</span></div>
     ${meetingLines}
@@ -1065,9 +1141,10 @@ function renderNowcastCard(id, nc, coreKey, headKey, headName, mom, releaseSid) 
   const relParts = [];
   const rel = (lastPayloads[releaseSid] || {}).release;
   if (rel && rel.next_date) {
-    const days = daysUntil(rel.next_date);
-    relParts.push(`公開 ${fmtReleaseDate(rel.next_date)}（${days === 0 ? "本日" : `あと${days}日`}）`);
+    relParts.push(`公開 ${fmtReleaseDate(rel.next_date)}（${untilText(rel.next_date)}）`);
   }
+  const ncChips = nc ? oldChip(nc.as_of, STALE_DAILY_DAYS)
+                       + (nc.stale ? chipHTML("キャッシュ", CACHE_TITLE) : "") : "";
   const pend = nextPendingMonth(nc, coreKey);
   if (pend) {
     const core = pend[coreKey], head = pend[headKey];
@@ -1085,7 +1162,7 @@ function renderNowcastCard(id, nc, coreKey, headKey, headName, mom, releaseSid) 
       <div class="card-value-row">
         <span class="card-value">${core.yoy.toFixed(2)}</span><span class="card-unit">%</span>
       </div>
-      <div class="card-meta">${month}月分・前年比の予測値</div>
+      <div class="card-meta">${month}月分・前年比の予測値${ncChips}</div>
       <div class="card-delta">${delta || "&nbsp;"}</div>
       <div class="card-sub">前月比 ${pp(core.mom)}%${head && head.yoy != null ? ` ・ 総合${headName} ${head.yoy.toFixed(2)}%` : ""}</div>
       <div class="card-release">ナウキャスト ${fmtReleaseDate(nc.as_of)}時点${relParts.length ? " ・ " + relParts.join("") : ""}</div>`);
@@ -1489,7 +1566,7 @@ function renderRealYieldCard(r, nominalEntry) {
     <div class="card-value-row">
       <span class="card-value">${v.toFixed(2)}</span><span class="card-unit">%</span>
     </div>
-    <div class="card-meta">${fmtReleaseDate(r.last.date)}時点 ・ 物価連動国債（TIPS）の利回り${r.stale ? `<span class="chip">キャッシュ</span>` : ""}</div>
+    <div class="card-meta">${fmtReleaseDate(r.last.date)}時点 ・ 物価連動国債（TIPS）の利回り${oldChip(r.last.date, STALE_DAILY_DAYS)}${r.stale ? chipHTML("キャッシュ", CACHE_TITLE) : ""}</div>
     <div class="card-delta">${chg1mDelta(ch)}　1ヶ月前 ${r.mAgo.value.toFixed(2)}%（${fmtReleaseDate(r.mAgo.date)}）</div>
     <svg class="spark" preserveAspectRatio="none"></svg>
     <div class="gauge-zone left"><span class="dot ${cls}"></span>${label}</div>
@@ -1514,7 +1591,7 @@ function renderHYCard(h) {
     <div class="card-value-row">
       <span class="card-value">${v.toFixed(2)}</span><span class="card-unit">%</span>
     </div>
-    <div class="card-meta">${fmtReleaseDate(h.last.date)}時点 ・ 米国債に対する上乗せ金利（OAS）${h.stale ? `<span class="chip">キャッシュ</span>` : ""}</div>
+    <div class="card-meta">${fmtReleaseDate(h.last.date)}時点 ・ 米国債に対する上乗せ金利（OAS）${oldChip(h.last.date, STALE_DAILY_DAYS)}${h.stale ? chipHTML("キャッシュ", CACHE_TITLE) : ""}</div>
     <div class="card-delta">${delta}　1ヶ月前 ${h.mAgo.value.toFixed(2)}%（${fmtReleaseDate(h.mAgo.date)}）</div>
     <svg class="spark" preserveAspectRatio="none"></svg>
     <div class="gauge-zone left"><span class="dot ${cls}"></span>${label}</div>
@@ -1568,16 +1645,20 @@ async function loadForecast(bundle, force) {
   }
   const fx = computeForecast(fs);
   const ffp = computeFFPath(ff, fs);
-  renderPolicyCard(fx.policy);
-  renderMomentumCard(fx.momentum);
-  renderLaborCard(fx.labor);
-  renderWageCard(fx.wage);
+  const chipsFor = id => inputChips(fs, CARD_INPUTS[id]);
+  renderPolicyCard(fx.policy, chipsFor("fx-policy"));
+  renderMomentumCard(fx.momentum, chipsFor("fx-momentum"));
+  renderLaborCard(fx.labor, chipsFor("fx-labor"));
+  renderWageCard(fx.wage, chipsFor("fx-wage"));
   renderSentimentCard("fx-market", fx.market,
-    "S&amp;P500トレンド 50% + VIX 30% + 信用スプレッド 20%");
+    "S&amp;P500トレンド 50% + VIX 30% + 信用スプレッド 20%" + chipsFor("fx-market"));
   renderSentimentCard("fx-nikkei", fx.nikkei,
     "日経225トレンド 50% + ボラ 30%（実現+米VIX） + " +
-    (fx.nikkei && fx.nikkei.fxFallback ? "信用スプレッド 20%（円データ代替）" : "円レート 20%"));
-  renderFFPathCard(ffp);
+    (fx.nikkei && fx.nikkei.fxFallback ? "信用スプレッド 20%（円データ代替）" : "円レート 20%") +
+    chipsFor("fx-nikkei"));
+  // FF先物は価格の日付の古さも見る（取得失敗の「キャッシュ」はカード下段に出している）
+  renderFFPathCard(ffp, inputChips(fs, CARD_INPUTS["fx-ffpath"],
+    ffp && isOld(ffp.asOf, STALE_FF_DAYS) ? [`先物価格 ${fmtReleaseDate(ffp.asOf)}`] : []));
   renderNowcastCard("fx-nc-cpi", nc, "cpi_core", "cpi", "CPI", fx.momentum, "CPILFESL");
   renderNowcastCard("fx-nc-pce", nc, "pce_core", "pce", "PCE", fx.momentum, "PCEPILFE");
   renderBreakdown(fx, nc, ffp);
@@ -1604,10 +1685,26 @@ async function loadBundle(force) {
   }
 }
 
+/* data.json が長時間作り直されていなければ、ページ上部に警告を出す。
+ * 自動更新（GitHub Actions）が止まると、画面は最後の値のまま何も言わずに古くなる。
+ */
+function showStaleBanner(generatedAt) {
+  const hours = bundleAgeHours(generatedAt);
+  if (hours == null || hours < STALE_BUNDLE_HOURS) return;
+  const span = hours < 48 ? `約${Math.round(hours)}時間` : `約${Math.round(hours / 24)}日`;
+  const when = new Date(generatedAt)
+    .toLocaleString("ja-JP", { dateStyle: "short", timeStyle: "short" });
+  banner.innerHTML = `
+    <strong>データが${span}更新されていません。</strong><br>
+    最後の更新は ${when} です。通常は数時間おきに自動で更新されるので、自動更新が止まっている可能性があります。
+    表示されている値は、その時点のものとして見てください。`;
+  banner.classList.add("show", "warn");
+}
+
 async function loadAll(force) {
   const btn = document.getElementById("refresh");
   btn.disabled = true;
-  banner.classList.remove("show");
+  banner.classList.remove("show", "warn");
 
   const bundle = await loadBundle(force);
   if (bundle) {
@@ -1620,6 +1717,7 @@ async function loadAll(force) {
     document.getElementById("updated").textContent =
       "データ更新: " + new Date(bundle.generated_at)
         .toLocaleString("ja-JP", { dateStyle: "short", timeStyle: "short" });
+    showStaleBanner(bundle.generated_at);
     btn.disabled = false;
     return;
   }

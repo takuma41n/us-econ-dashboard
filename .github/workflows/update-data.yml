@@ -2,8 +2,13 @@ name: Update data and deploy
 
 on:
   schedule:
-    # 6時間ごと（UTC）。14:45 UTC は米経済指標発表(8:30 ET)後をカバー
-    - cron: "45 2,8,14,20 * * *"
+    # 時刻はUTC。米経済指標の発表（8:30 ET = 夏時間 12:30 / 冬時間 13:30 UTC）の
+    # 前後を30分おきにして、発表から反映までの遅れを短くする。
+    # 毎時0分は GitHub 側が混んで実行が遅れたり飛ばされたりしやすいので避ける。
+    # 平日11回・土日4回
+    - cron: "45 2,8,20 * * *"
+    - cron: "15,45 12-15 * * 1-5"
+    - cron: "45 14 * * 0,6"
   workflow_dispatch:
   push:
     branches: [main]
@@ -20,18 +25,30 @@ concurrency:
 jobs:
   build-deploy:
     runs-on: ubuntu-latest
+    # 通常は2〜3分。取得元が落ちていて再試行が重なっても、ここで打ち切る
+    timeout-minutes: 15
     environment:
       name: github-pages
       url: ${{ steps.deployment.outputs.page_url }}
     steps:
       - uses: actions/checkout@v4
 
+      - name: Run tests
+        # 取得の再試行と、前回分の引き継ぎのテスト（外部には接続しない）
+        run: python3 -m unittest discover -s tests -v
+
       - name: Save previous data for update detection and fallback
         # 公開中の data.json を確保（初回404は許容）。通知の差分比較と、
-        # FF先物取得失敗時の前回値引き継ぎ（--prev）に使う
-        run: curl -fsS https://takuma41n.github.io/us-econ-dashboard/data.json -o prev_data.json || true
+        # 取得できなかった系列・取得元の前回値引き継ぎ（--prev）に使う
+        run: >-
+          curl -fsS --retry 3 --max-time 30
+          https://takuma41n.github.io/us-econ-dashboard/data.json
+          -o prev_data.json || true
 
       - name: Fetch FRED data
+        # ステップの時間切れは「失敗」になるので、下の失敗の ping が送られる
+        # （ジョブ全体の時間切れだと後続のステップは動かない）
+        timeout-minutes: 10
         env:
           FRED_API_KEY: ${{ secrets.FRED_API_KEY }}
         run: python3 fetch_data.py --out _site/data.json --prev prev_data.json
@@ -53,3 +70,25 @@ jobs:
         env:
           NTFY_TOPIC: ${{ secrets.NTFY_TOPIC }}
         run: python3 notify_update.py --new _site/data.json --old prev_data.json
+
+      # ── 死活監視（healthchecks.io） ──
+      # 成功のたびに ping を送る。ping が一定時間来なければ healthchecks.io 側が通知する
+      # ので、失敗だけでなく「定期実行そのものが止まった」ことにも気づける
+      # （GitHub は60日間コミットが無いリポジトリの定期実行を黙って止める）。
+      # Secret HC_PING_URL が未設定なら何もしない。ping の失敗でジョブは落とさない。
+      - name: Report success to healthchecks.io
+        env:
+          HC_PING_URL: ${{ secrets.HC_PING_URL }}
+        run: |
+          if [ -n "$HC_PING_URL" ]; then
+            curl -fsS -m 10 --retry 3 -o /dev/null "$HC_PING_URL" || true
+          fi
+
+      - name: Report failure to healthchecks.io
+        if: failure()
+        env:
+          HC_PING_URL: ${{ secrets.HC_PING_URL }}
+        run: |
+          if [ -n "$HC_PING_URL" ]; then
+            curl -fsS -m 10 --retry 3 -o /dev/null "$HC_PING_URL/fail" || true
+          fi
