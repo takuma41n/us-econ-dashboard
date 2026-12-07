@@ -17,7 +17,12 @@ import urllib.request
 import webbrowser
 from http.server import HTTPServer, SimpleHTTPRequestHandler
 
+import fetch_data
 from fetch_data import fetch_auctions, fetch_ff_futures, fetch_nowcast, fetch_usdjpy
+
+# fetch_data の取得は失敗時に待って再試行する（GitHub Actions 向けに最大4回）。
+# ローカルでは画面の表示を長く待たせないよう、再試行は1回だけにする
+fetch_data.DEFAULT_RETRIES = 2
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 CACHE_DIR = os.path.join(BASE_DIR, "cache")

@@ -4,14 +4,20 @@
 ローカルの serve.py はライブプロキシで動くのでこのスクリプトは不要。
 GitHub Pages 版はこの出力（静的JSON）を読む。
 
-使い方:  FRED_API_KEY=xxx python3 fetch_data.py --out _site/data.json
+使い方:  FRED_API_KEY=xxx python3 fetch_data.py --out _site/data.json --prev prev_data.json
+
+外部の取得元が一時的に落ちても止まらないよう、取得は待ってから再試行し
+（http_get_json）、それでも取れない系列は前回の data.json の値を stale=True 付きで
+引き継ぐ（build_bundle）。
 """
 import argparse
 import datetime
+import http.client
 import json
 import os
 import sys
 import time
+import urllib.error
 import urllib.parse
 import urllib.request
 
@@ -49,9 +55,6 @@ FORECAST_SERIES = [
     ("ECIWAG", "lin", 42),        # ECI指数水準（四半期） → 賃金モメンタム
     ("SAHMREALTIME", "lin", 18),  # サームルール（リアルタイム公式値） → 雇用モメンタム
 ]
-
-# 取得できなくてもビルドを止めない予測用系列（index.html 側に代替計算がある）
-OPTIONAL_FORECAST_SERIES = {"SAHMREALTIME"}
 
 # 前年比カードの系列のうち、指数水準も取得しているもの。FRED の units=pc1 は
 # 前年同月が欠損していると値を返さない（例: 2025年10月分が公表されていないため、
@@ -93,6 +96,77 @@ AUCTION_TERMS = ("10-Year", "30-Year")  # 当初の年限（リオープンも�
 # （index.html の AUCTION_STALE_DAYS と対応）
 AUCTION_STALE_DAYS = 45
 
+# 取得1件あたりの試行回数の上限（初回を含む）。serve.py は画面を待たせないよう減らす
+DEFAULT_RETRIES = 4
+# 一時的な失敗のあと、再試行までに待つ秒数（1回目・2回目・3回目の失敗後）
+RETRY_WAITS = (2, 5, 15)
+# 同じホストで試行を使い切った回数がこれに達したら、以後そのホストへは再試行しない
+# （相手が落ちているときに、全系列で待ち続けて実行時間を使い切らないため）。
+# 1回でも成功すれば元に戻す。
+HOST_GIVE_UP_AFTER = 2
+_host_failures = {}
+
+UA_SCRIPT = {"User-Agent": "econ-dashboard/1.0"}
+# サイト側がスクリプトUAを弾くことがあるためブラウザ相当を名乗る
+UA_BROWSER = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64)",
+              "Accept": "application/json"}
+
+
+def describe_error(e):
+    """例外をログ用の短い文字列にする。
+
+    例外の文面はそのまま出さない（FRED の URL は API キーを含むので、URL が
+    紛れ込む余地を残さない）。
+    """
+    if isinstance(e, urllib.error.HTTPError):
+        return f"HTTP {e.code}"
+    if isinstance(e, TimeoutError):
+        return "タイムアウト"
+    if isinstance(e, urllib.error.URLError):
+        timed_out = isinstance(e.reason, TimeoutError)
+        return "タイムアウト" if timed_out else f"接続エラー {type(e.reason).__name__}"
+    if isinstance(e, json.JSONDecodeError):
+        return "JSON として読めない応答"
+    return type(e).__name__
+
+
+def http_get_json(url, headers=None, timeout=30, retries=None, label=None):
+    """URL を GET して JSON を返す。一時的な失敗は待ってから再試行する。
+
+    再試行するのは HTTP 429・5xx、接続エラー、タイムアウト、JSON として読めない応答
+    （FRED は実際に 502 と壊れた JSON を返したことがある）。それ以外の 4xx
+    （API キーの誤り、存在しない限月など）は再試行しても直らないので、すぐ例外を出す。
+    retries は試行回数の上限（省略時は DEFAULT_RETRIES）。使い切ったら最後の例外を
+    そのまま出す。label はログに出す名前（省略時はホスト名）。
+    """
+    host = urllib.parse.urlsplit(url).netloc
+    label = label or host
+    retries = max(1, retries or DEFAULT_RETRIES)
+    if _host_failures.get(host, 0) >= HOST_GIVE_UP_AFTER:
+        retries = 1
+    for attempt in range(1, retries + 1):
+        try:
+            req = urllib.request.Request(url, headers=headers or UA_SCRIPT)
+            with urllib.request.urlopen(req, timeout=timeout) as resp:
+                data = json.loads(resp.read().decode("utf-8"))
+            _host_failures.pop(host, None)
+            return data
+        except urllib.error.HTTPError as e:  # OSError の派生なので先に受ける
+            if e.code != 429 and e.code < 500:
+                raise
+            error = e
+        except (OSError, http.client.HTTPException, json.JSONDecodeError,
+                UnicodeDecodeError) as e:
+            # OSError は接続エラー（URLError）、タイムアウト、接続の切断、TLS のエラーを含む
+            error = e
+        if attempt == retries:
+            _host_failures[host] = _host_failures.get(host, 0) + 1
+            raise error
+        wait = RETRY_WAITS[min(attempt - 1, len(RETRY_WAITS) - 1)]
+        print(f"  [retry] {label}: {describe_error(error)} — {wait}秒後に再試行"
+              f"（{attempt}/{retries - 1}）")
+        time.sleep(wait)
+
 
 def load_api_key():
     key = os.environ.get("FRED_API_KEY", "").strip()
@@ -118,12 +192,8 @@ def start_date(months_back):
     return f"{y:04d}-{m:02d}-01"
 
 
-def fred_get(url, params):
-    qs = urllib.parse.urlencode(params)
-    req = urllib.request.Request(f"{url}?{qs}",
-                                 headers={"User-Agent": "econ-dashboard/1.0"})
-    with urllib.request.urlopen(req, timeout=30) as resp:
-        return json.loads(resp.read().decode("utf-8"))
+def fred_get(url, params, label="FRED"):
+    return http_get_json(f"{url}?{urllib.parse.urlencode(params)}", label=label)
 
 
 def fetch(api_key, series_id, units, months_back):
@@ -137,7 +207,7 @@ def fetch(api_key, series_id, units, months_back):
     if series_id == "NROU":
         # CBO推計は将来四半期の予測値も返すため、今日までに限定する
         params["observation_end"] = datetime.date.today().isoformat()
-    data = fred_get(FRED_URL, params)
+    data = fred_get(FRED_URL, params, label=series_id)
     return {
         "series_id": series_id,
         "units": units,
@@ -155,7 +225,7 @@ def fetch_release_info(api_key, series_id, _memo={}):
         "series_id": series_id,
         "api_key": api_key,
         "file_type": "json",
-    })["releases"][0]
+    }, label=f"{series_id} の公開日")["releases"][0]
     rid = rel["id"]
     if rid in _memo:
         return _memo[rid]
@@ -168,7 +238,7 @@ def fetch_release_info(api_key, series_id, _memo={}):
         "realtime_end": "9999-12-31",
         "sort_order": "desc",
         "limit": 60,
-    })
+    }, label=f"{series_id} の公開日")
     today = datetime.date.today().isoformat()
     dates = [d["date"] for d in data.get("release_dates", [])]  # 降順
     info = {
@@ -228,13 +298,7 @@ def fetch_nowcast():
     months = {}
     as_of = None
     for kind, url in NOWCAST_URLS.items():
-        req = urllib.request.Request(url, headers={
-            # サイト側がスクリプトUAを弾くことがあるためブラウザ相当を名乗る
-            "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64)",
-            "Accept": "application/json",
-        })
-        with urllib.request.urlopen(req, timeout=30) as resp:
-            charts = json.loads(resp.read().decode("utf-8"))
+        charts = http_get_json(url, headers=UA_BROWSER, label=f"ナウキャスト({kind})")
         if not isinstance(charts, list) or not charts:
             return None
         comment = charts[-1].get("chart", {}).get("_comment", "")  # 例 "2026-07-10 00:00"
@@ -252,11 +316,8 @@ def fetch_nowcast():
 def fetch_usdjpy():
     """ドル円の直近約2ヶ月をFRED系列と同じ形で返す。失敗時は None。"""
     start = (datetime.date.today() - datetime.timedelta(days=65)).isoformat()
-    req = urllib.request.Request(
-        f"{FRANKFURTER_URL}/{start}..?base=USD&symbols=JPY",
-        headers={"User-Agent": "econ-dashboard/1.0"})
-    with urllib.request.urlopen(req, timeout=30) as resp:
-        rates = json.loads(resp.read().decode("utf-8")).get("rates", {})
+    rates = http_get_json(f"{FRANKFURTER_URL}/{start}..?base=USD&symbols=JPY",
+                          label="USDJPY").get("rates", {})
     obs = [{"date": d, "value": float(v["JPY"])}
            for d, v in sorted(rates.items()) if "JPY" in v]
     if not obs:
@@ -287,12 +348,10 @@ def fetch_ff_futures():
     contracts, latest_ts = [], 0
     for month, symbol in _ff_symbols():
         try:
-            req = urllib.request.Request(
-                YAHOO_CHART_URL.format(symbol=symbol),
-                headers={"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64)",
-                         "Accept": "application/json"})
-            with urllib.request.urlopen(req, timeout=15) as resp:
-                meta = json.loads(resp.read())["chart"]["result"][0]["meta"]
+            # 13限月を順に取るので、限月ごとの再試行は1回だけにする
+            meta = http_get_json(YAHOO_CHART_URL.format(symbol=symbol), headers=UA_BROWSER,
+                                 timeout=15, retries=2,
+                                 label=symbol)["chart"]["result"][0]["meta"]
             price = meta.get("regularMarketPrice")
             # FF金利が0〜15%相当の範囲外なら異常値としてスキップ
             if isinstance(price, (int, float)) and 85 < price < 100.5:
@@ -362,12 +421,8 @@ def _fetch_auctions_treasurydirect(days_back):
     """TreasuryDirect から取得する。数値はすべて文字列で、未実施の項目は空文字。"""
     def get(path, **params):
         qs = urllib.parse.urlencode(dict(params, format="json"))
-        req = urllib.request.Request(f"{TREASURYDIRECT_URL}/{path}?{qs}", headers={
-            # サイト側がスクリプトUAを弾くことがあるためブラウザ相当を名乗る
-            "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64)",
-            "Accept": "application/json"})
-        with urllib.request.urlopen(req, timeout=30) as resp:
-            return json.loads(resp.read().decode("utf-8"))
+        return http_get_json(f"{TREASURYDIRECT_URL}/{path}?{qs}", headers=UA_BROWSER,
+                             label="TreasuryDirect")
 
     # 実施済み（結果あり）を先に並べ、同じ入札が upcoming にも残っていたら結果を優先する
     rows = (get("auctioned", type="Note", days=days_back)
@@ -406,10 +461,7 @@ def _fetch_auctions_fiscaldata(days_back):
         "sort": "auction_date",
         "page[size]": 500,
     })
-    req = urllib.request.Request(f"{AUCTIONS_URL}?{params}",
-                                 headers={"User-Agent": "econ-dashboard/1.0"})
-    with urllib.request.urlopen(req, timeout=30) as resp:
-        rows = json.loads(resp.read().decode("utf-8")).get("data", [])
+    rows = http_get_json(f"{AUCTIONS_URL}?{params}", label="Fiscal Data").get("data", [])
 
     terms = {t: {"past": [], "upcoming": []} for t in AUCTION_TERMS}
     seen = set()
@@ -528,70 +580,113 @@ def patch_yoy_from_levels(bundle):
     return patched
 
 
-def _prev_section(prev_path, key):
-    """前回の data.json から key の値を stale 付きで返す。無ければ None。"""
-    if not prev_path:
-        return None
+def load_prev(path):
+    """前回の data.json を読む。無い・壊れているときは {}（初回デプロイと同じ扱い）。"""
+    if not path:
+        return {}
     try:
-        with open(prev_path, encoding="utf-8") as f:
-            prev = json.load(f).get(key)
+        with open(path, encoding="utf-8") as f:
+            prev = json.load(f)
     except (OSError, json.JSONDecodeError):
+        return {}
+    return prev if isinstance(prev, dict) else {}
+
+
+def _carry_over(section):
+    """前回の値を stale=True 付きで返す。無ければ None。
+
+    as_of や観測日は前回のままなので、画面でいつのデータかが分かる。
+    """
+    if not isinstance(section, dict) or not section:
         return None
-    if prev:
-        prev["stale"] = True  # as_of は前回のまま → 画面で古さが分かる
-    return prev
+    return dict(section, stale=True)
 
 
-def main():
-    ap = argparse.ArgumentParser()
-    ap.add_argument("--out", default="data.json")
-    ap.add_argument("--prev", default=None,
-                    help="前回の data.json。取得失敗した外部ソースの縮退用")
-    args = ap.parse_args()
+def _carry_series(group, series_id, units):
+    """前回の系列（group は prev の "series" か "forecast_series"）を引き継ぐ。"""
+    entry = (group or {}).get(series_id)
+    if (not isinstance(entry, dict) or not entry.get("observations")
+            or entry.get("units") != units):
+        return None
+    return _carry_over(entry)
 
-    api_key = load_api_key()
-    if not api_key:
-        sys.exit("FRED_API_KEY が設定されていません")
 
+def _fetch_series(api_key, series_id, units, months_back, prev_group, tag=""):
+    """FRED 系列を取得する。取れなければ前回分を引き継ぐ。どちらも無ければ None。"""
+    try:
+        entry = fetch(api_key, series_id, units, months_back)
+        if entry["observations"]:
+            return entry
+        reason = "観測値が0件"
+    except Exception as e:
+        reason = f"取得失敗（{describe_error(e)}）"
+    carried = _carry_series(prev_group, series_id, units)
+    print(f"  {tag}{series_id}: {reason} → "
+          f"{'前回分を引き継ぎ' if carried else '前回分なし'}")
+    return carried
+
+
+def build_bundle(api_key, prev=None):
+    """全データを取得して data.json の中身（dict）を作る。
+
+    prev は前回の data.json（load_prev の返り値）。再試行しても取れなかった系列・
+    取得元は、前回の値を stale=True 付きで引き継ぐ（画面に「キャッシュ」と出る）。
+    中断するのは、実績カードの系列が新旧どちらも無いときと、実績カードの系列を
+    1つも新しく取れなかったとき（FRED 全体の障害か API キーの問題。前回分だけで
+    作り直すと、古いデータなのに更新時刻だけ新しくなって異常に気づけない）。
+    """
+    prev = prev or {}
     bundle = {
         "generated_at": datetime.datetime.now(datetime.timezone.utc)
                         .isoformat(timespec="seconds"),
         "series": {},
     }
+    prev_cards = prev.get("series") or {}
+    fresh_cards = 0
+    release_ok = True
     for sid, units, months_back in SERIES:
-        bundle["series"][sid] = fetch(api_key, sid, units, months_back)
-        n = len(bundle["series"][sid]["observations"])
-        if n == 0:
-            sys.exit(f"{sid} の観測値が0件 — 異常なので中断します")
+        entry = _fetch_series(api_key, sid, units, months_back, prev_cards)
+        if entry is None:
+            sys.exit(f"{sid}: 取得できず前回分もありません — 実績カードを表示できないので中断します")
+        bundle["series"][sid] = entry
         time.sleep(0.5)  # FREDレート制限への配慮
-        try:
-            release = fetch_release_info(api_key, sid)
-            bundle["series"][sid]["release"] = release
-            print(f"  {sid}: {n} obs, 公開 {release['last_date']} / 次回 {release['next_date']}")
-        except Exception as e:  # 公開日はおまけ情報なので失敗しても続行
-            print(f"  {sid}: {n} obs, リリース日取得失敗: {e}")
+        if entry.get("stale"):
+            continue  # 公開日も前回分のまま（entry に含まれている）
+        fresh_cards += 1
+        n = len(entry["observations"])
+        # 公開日はおまけ情報なので、取れなければ前回分を使って続行する。1回失敗したら、
+        # この実行では残りの系列でも取りにいかない（観測値は取れるのに公開日だけ
+        # 落ちている場合に、系列ごとに再試行で待ち続けないため）
+        error = "省略"
+        if release_ok:
+            try:
+                release = fetch_release_info(api_key, sid)
+                entry["release"] = release
+                print(f"  {sid}: {n} obs, 公開 {release['last_date']} / 次回 {release['next_date']}")
+                time.sleep(0.5)
+                continue
+            except Exception as e:
+                release_ok = False
+                error = describe_error(e)
+        prev_release = (prev_cards.get(sid) or {}).get("release")
+        if prev_release:
+            entry["release"] = prev_release
+        print(f"  {sid}: {n} obs, リリース日取得失敗（{error}）"
+              f"{' → 前回分を引き継ぎ' if prev_release else ''}")
         time.sleep(0.5)
+    if fresh_cards == 0:
+        sys.exit("実績カードの系列を1つも取得できませんでした"
+                 "（FRED の障害か API キーの問題）— 中断します")
 
     # 予測セクション用の系列（units違いの再取得があるため別名前空間に格納）
     bundle["forecast_series"] = {}
+    prev_forecast = prev.get("forecast_series") or {}
     for sid, units, months_back in FORECAST_SERIES:
-        optional = sid in OPTIONAL_FORECAST_SERIES
-        try:
-            entry = fetch(api_key, sid, units, months_back)
-        except Exception as e:
-            if not optional:
-                raise
-            print(f"  [forecast] {sid}: 取得失敗: {e}（代替計算で表示）")
-            time.sleep(0.5)
-            continue
-        n = len(entry["observations"])
-        print(f"  [forecast] {sid}: {n} obs")
-        if n == 0:
-            if not optional:
-                sys.exit(f"{sid} の観測値が0件 — 異常なので中断します")
-            time.sleep(0.5)
-            continue
-        bundle["forecast_series"][sid] = entry
+        entry = _fetch_series(api_key, sid, units, months_back, prev_forecast, "[forecast] ")
+        if entry is not None:
+            bundle["forecast_series"][sid] = entry
+            if not entry.get("stale"):
+                print(f"  [forecast] {sid}: {len(entry['observations'])} obs")
         time.sleep(0.5)
 
     # 前年同月の欠損で FRED が前年比を返さない月を、指数水準から補う
@@ -599,63 +694,93 @@ def main():
         print(f"  [patch] {sid}: 前年比を指数水準から補完 "
               f"{', '.join(d[:7] for d in dates)}")
 
-    # ドル円（失敗してもビルドは止めない。クライアントがHY OASにフォールバック）
+    # ドル円（取れなければ前回分。それも無ければクライアントがHY OASで代替）
     try:
         usdjpy = fetch_usdjpy()
-        if usdjpy:
-            bundle["forecast_series"]["USDJPY"] = usdjpy
-            print(f"  [forecast] USDJPY: {len(usdjpy['observations'])} obs "
-                  f"(ECB, latest {usdjpy['observations'][-1]['value']})")
-        else:
-            print("  [forecast] USDJPY: 取得0件（円成分はHY OASで代替表示）")
+        reason = "取得0件"
     except Exception as e:
-        print(f"  [forecast] USDJPY: 取得失敗: {e}（円成分はHY OASで代替表示）")
-
-    # クリーブランド連銀ナウキャスト（失敗してもビルドは止めない）
-    try:
-        bundle["nowcast"] = fetch_nowcast()
-        if bundle["nowcast"]:
-            print(f"  [nowcast] as of {bundle['nowcast']['as_of']}, "
-                  f"{len(bundle['nowcast']['months'])} months")
-        else:
-            print("  [nowcast] 解析失敗（フォールバック表示になります）")
-    except Exception as e:
-        bundle["nowcast"] = None
-        print(f"  [nowcast] 取得失敗: {e}（フォールバック表示になります）")
-
-    # FF金利先物（失敗してもビルドは止めない。前回バンドルがあれば引き継ぐ）
-    try:
-        bundle["ff_futures"] = fetch_ff_futures()
-    except Exception:
-        bundle["ff_futures"] = None
-    if bundle["ff_futures"]:
-        print(f"  [ff_futures] {len(bundle['ff_futures']['contracts'])} 限月, "
-              f"as of {bundle['ff_futures']['as_of']}")
+        usdjpy, reason = None, f"取得失敗（{describe_error(e)}）"
+    if usdjpy:
+        print(f"  [forecast] USDJPY: {len(usdjpy['observations'])} obs "
+              f"(ECB, latest {usdjpy['observations'][-1]['value']})")
     else:
-        bundle["ff_futures"] = _prev_section(args.prev, "ff_futures")
-        state = "前回分を引き継ぎ" if bundle["ff_futures"] else "カードは縮退表示"
-        print(f"  [ff_futures] 取得失敗（{state}）")
+        usdjpy = _carry_series(prev_forecast, "USDJPY", "lin")
+        print(f"  [forecast] USDJPY: {reason} → "
+              f"{'前回分を引き継ぎ' if usdjpy else '円成分はHY OASで代替表示'}")
+    if usdjpy:
+        bundle["forecast_series"]["USDJPY"] = usdjpy
 
-    # 国債入札結果（失敗してもビルドは止めない。前回バンドルがあれば引き継ぐ）
+    # クリーブランド連銀ナウキャスト（取れなければ前回分。それも無ければ簡易外挿）
     try:
-        bundle["auctions"] = fetch_auctions()
+        nowcast = fetch_nowcast()
+        reason = "解析失敗"
+    except Exception as e:
+        nowcast, reason = None, f"取得失敗（{describe_error(e)}）"
+    if nowcast:
+        print(f"  [nowcast] as of {nowcast['as_of']}, {len(nowcast['months'])} months")
+    else:
+        nowcast = _carry_over(prev.get("nowcast"))
+        print(f"  [nowcast] {reason} → "
+              f"{'前回分を引き継ぎ' if nowcast else 'フォールバック表示になります'}")
+    bundle["nowcast"] = nowcast
+
+    # FF金利先物（取れなければ前回分。それも無ければカードのみ縮退）
+    try:
+        ff = fetch_ff_futures()
     except Exception:
-        bundle["auctions"] = None
-    prev_auctions = _prev_section(args.prev, "auctions")
+        ff = None
+    if ff:
+        print(f"  [ff_futures] {len(ff['contracts'])} 限月, as of {ff['as_of']}")
+    else:
+        ff = _carry_over(prev.get("ff_futures"))
+        print(f"  [ff_futures] 取得失敗 → {'前回分を引き継ぎ' if ff else 'カードは縮退表示'}")
+    bundle["ff_futures"] = ff
+
+    # 国債入札結果（取れなければ前回分。それも無ければカードのみ縮退）
+    try:
+        auctions = fetch_auctions()
+    except Exception:
+        auctions = None
+    prev_auctions = _carry_over(prev.get("auctions"))
     reason = "取得失敗"
-    if (bundle["auctions"] and prev_auctions
-            and _auctions_latest(prev_auctions) > _auctions_latest(bundle["auctions"])):
+    if (auctions and prev_auctions
+            and _auctions_latest(prev_auctions) > _auctions_latest(auctions)):
         # 主な取得元が落ちて予備が古い結果しか返さないときは、前回分のほうが新しい
-        bundle["auctions"] = None
-        reason = "取得結果が前回分より古い"
-    if bundle["auctions"]:
-        print(f"  [auctions] {bundle['auctions']['source']} / " + ", ".join(
+        auctions, reason = None, "取得結果が前回分より古い"
+    if auctions:
+        print(f"  [auctions] {auctions['source']} / " + ", ".join(
             f"{t}: {len(v['past'])}回・最新 {v['latest_date']} / 予定{len(v['upcoming'])}"
-            for t, v in bundle["auctions"]["terms"].items()))
+            for t, v in auctions["terms"].items()))
     else:
-        bundle["auctions"] = prev_auctions
-        state = "前回分を引き継ぎ" if bundle["auctions"] else "カードは縮退表示"
-        print(f"  [auctions] {reason}（{state}）")
+        auctions = prev_auctions
+        print(f"  [auctions] {reason} → {'前回分を引き継ぎ' if auctions else 'カードは縮退表示'}")
+    bundle["auctions"] = auctions
+
+    return bundle
+
+
+def carried_over(bundle):
+    """前回分を引き継いだ系列・取得元の名前を返す（ログ用）。"""
+    names = [sid for sid, e in bundle["series"].items() if e.get("stale")]
+    names += [f"{sid}(予測用)" for sid, e in bundle["forecast_series"].items()
+              if e.get("stale")]
+    names += [key for key in ("nowcast", "ff_futures", "auctions")
+              if (bundle.get(key) or {}).get("stale")]
+    return names
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--out", default="data.json")
+    ap.add_argument("--prev", default=None,
+                    help="前回の data.json。取得できなかった系列・取得元の引き継ぎ用")
+    args = ap.parse_args()
+
+    api_key = load_api_key()
+    if not api_key:
+        sys.exit("FRED_API_KEY が設定されていません")
+
+    bundle = build_bundle(api_key, load_prev(args.prev))
 
     out_dir = os.path.dirname(args.out)
     if out_dir:
@@ -663,6 +788,12 @@ def main():
     with open(args.out, "w", encoding="utf-8") as f:
         json.dump(bundle, f, ensure_ascii=False)
     print(f"wrote {args.out}")
+
+    stale = carried_over(bundle)
+    if stale:
+        # GitHub Actions では実行結果のページに警告として出る（実行自体は成功扱い）
+        prefix = "::warning::" if os.environ.get("GITHUB_ACTIONS") else ""
+        print(f"{prefix}取得できず前回分を引き継いだもの: {', '.join(stale)}")
 
 
 if __name__ == "__main__":
