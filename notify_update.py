@@ -27,16 +27,15 @@ def dashboard_url():
     """
     return os.environ.get("DASHBOARD_URL", "").strip() or DEFAULT_DASHBOARD_URL
 
-# index.html の SERIES 定義と対応（表示名・整形・頻度）
-SERIES_INFO = {
-    "PCEPILFE":      ("コアPCE",        "pct",   "m"),
-    "CPILFESL":      ("コアCPI",        "pct",   "m"),
-    "UNRATE":        ("失業率",         "pct",   "m"),
-    "PAYEMS":        ("非農業雇用",     "man10", "m"),
-    "ICSA":          ("新規失業保険申請", "man",   "w"),
-    "ECIWAG":        ("ECI賃金",        "pct",   "q"),
-    "CES0500000003": ("平均時給",       "pct",   "m"),
-}
+
+def series_info(bundle):
+    """通知する系列の {系列ID: (通知での名前, 書式, 頻度)}。
+
+    定義は fetch_data.py の SERIES_DEFS だけに置いてあり、data.json の meta.series として
+    渡ってくる（画面と同じ定義を使う）。
+    """
+    defs = (bundle.get("meta") or {}).get("series") or []
+    return {d["id"]: (d.get("short") or d["name"], d["fmt"], d["freq"]) for d in defs}
 
 
 def fmt_value(fmt, v):
@@ -59,7 +58,7 @@ def latest(series_entry):
 
 def build_message(old_bundle, new_bundle):
     lines = []
-    for sid, (name, fmt, freq) in SERIES_INFO.items():
+    for sid, (name, fmt, freq) in series_info(new_bundle).items():
         new_s = (new_bundle.get("series") or {}).get(sid)
         old_s = (old_bundle.get("series") or {}).get(sid)
         if not new_s or not old_s:
@@ -108,6 +107,9 @@ def main():
 
     with open(args.new_path, encoding="utf-8") as f:
         new_bundle = json.load(f)
+    if not series_info(new_bundle):
+        print("新しい data.json に系列の定義（meta.series）が無い — 通知をスキップ")
+        return
 
     message = build_message(old_bundle, new_bundle)
     if not message:
