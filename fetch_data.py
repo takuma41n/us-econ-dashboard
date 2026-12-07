@@ -667,7 +667,6 @@ def build_bundle(api_key, prev=None, today=None):
     bundle = {
         "generated_at": datetime.datetime.now(datetime.timezone.utc)
                         .isoformat(timespec="seconds"),
-        "meta": {"series": SERIES_DEFS},
         "series": {},
     }
     prev_cards = prev.get("series") or {}
@@ -785,12 +784,20 @@ def build_bundle(api_key, prev=None, today=None):
         print(f"  [auctions] {reason} → {'前回分を引き継ぎ' if auctions else 'カードは縮退表示'}")
     bundle["auctions"] = auctions
 
-    # スコア・判定・会合ごとの確率など（計算は derive.py。画面は表示するだけ）
+    return add_derived(bundle, today)
+
+
+def add_derived(bundle, today=None):
+    """bundle に、系列の定義（meta）と計算結果（derived）を入れて返す。
+
+    スコア・判定・会合ごとの確率などの計算は derive.py が行う（画面は表示するだけ）。
+    保存済みの data.json に対しても使える（--rederive。取得はしない）。
+    """
+    bundle["meta"] = {"series": SERIES_DEFS}
     bundle["derived"] = derive.derive(bundle, today)
     missing = [k for k, v in bundle["derived"]["forecast"].items() if v is None]
     if missing:
         print(f"  [derive] 材料が足りず計算できなかったもの: {', '.join(missing)}")
-
     return bundle
 
 
@@ -809,13 +816,26 @@ def main():
     ap.add_argument("--out", default="data.json")
     ap.add_argument("--prev", default=None,
                     help="前回の data.json。取得できなかった系列・取得元の引き継ぎ用")
+    ap.add_argument("--today", default=None, metavar="YYYY-MM-DD",
+                    help="スコアや FOMC の確率の計算で「今日」とする日付（省略時は UTC の今日）")
+    ap.add_argument("--rederive", default=None, metavar="DATA_JSON",
+                    help="取得はせず、保存済みの data.json の計算結果（derived）と"
+                         "系列の定義（meta）だけを作り直して --out に書く")
     args = ap.parse_args()
+    if args.today:
+        try:
+            datetime.date.fromisoformat(args.today)
+        except ValueError:
+            sys.exit("--today は YYYY-MM-DD の形で指定してください")
 
-    api_key = load_api_key()
-    if not api_key:
-        sys.exit("FRED_API_KEY が設定されていません")
-
-    bundle = build_bundle(api_key, load_prev(args.prev))
+    if args.rederive:
+        with open(args.rederive, encoding="utf-8") as f:
+            bundle = add_derived(json.load(f), args.today)
+    else:
+        api_key = load_api_key()
+        if not api_key:
+            sys.exit("FRED_API_KEY が設定されていません")
+        bundle = build_bundle(api_key, load_prev(args.prev), args.today)
 
     out_dir = os.path.dirname(args.out)
     if out_dir:

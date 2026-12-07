@@ -7,6 +7,7 @@
 
     derived = {
       "today":    計算に使った日付（UTC）,
+      "params":   画面の説明文に出す設定値（入札を比べる回数、「データ古い」とする日数）,
       "forecast": {policy, momentum, labor, wage, market, nikkei},   # ゲージのカード
       "ff_path":  FF金利先物の織り込みパスと、会合ごとの確率,
       "daily":    {"DFII10": …, "BAMLH0A0HYM2": …},                   # 実質金利・ハイイールド債
@@ -536,6 +537,7 @@ def derive(bundle, today=None):
     empty_forecast = {k: None for k in ("momentum", "policy", "market", "nikkei", "wage", "labor")}
     return {
         "today": today,
+        "params": {"auctionAvgN": AUCTION_AVG_N, "auctionStaleDays": AUCTION_STALE_DAYS},
         "forecast": _guard("forecast", lambda: compute_forecast(bundle), empty_forecast),
         "ff_path": _guard("ff_path", lambda: compute_ff_path(bundle, today), None),
         "daily": _guard("daily", lambda: compute_daily(bundle), {k: None for k in DAILY_SERIES}),

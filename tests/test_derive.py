@@ -407,6 +407,7 @@ class DeriveTest(unittest.TestCase):
     def test_empty_bundle(self):
         got = derive.derive({}, TODAY)
         self.assertEqual(got["today"], TODAY)
+        self.assertEqual(got["params"], {"auctionAvgN": 6, "auctionStaleDays": 45})
         self.assertTrue(all(v is None for v in got["forecast"].values()))
         self.assertIsNone(got["ff_path"])
         self.assertEqual(got["daily"], {"DFII10": None, "BAMLH0A0HYM2": None})

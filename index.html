@@ -80,6 +80,7 @@
     color: var(--text-secondary);
   }
   .banner.show { display: block; }
+  .loading-note { margin: 24px 0; font-size: 14px; color: var(--text-muted); }
   .banner.warn { border-left: 4px solid var(--bad); }
   .banner strong { color: var(--text-primary); }
   .banner a { color: var(--spark-accent); }
@@ -251,9 +252,9 @@
 
 <div class="banner" id="banner"></div>
 
-<div id="sections"></div>
+<div id="sections"><p class="loading-note">読み込み中…</p></div>
 
-<div id="forecast"></div>
+<div id="forecast" hidden></div>
 
 <div id="tooltip"></div>
 
@@ -269,36 +270,14 @@
 "use strict";
 
 /* ── 指標定義 ─────────────────────────────────────────────
- * goodWhenDown: 前回比が下がったとき「良い（緑）」とみなすか。
- * 賃金系はインフレ圧力の観点で down=good。PAYEMSのみ up=good。
+ * 実績カードの系列の定義は、data.json の meta.series から読む（定義そのものは
+ * fetch_data.py の SERIES_DEFS の1か所にある）。data.json を読み込んだときに入る。
+ *   cat: 画面のセクション   freq: m=月次 w=週次 q=四半期   fmt: 値の書式
+ *   goodWhenDown: 前回比が下がったとき「良い（緑）」とみなすか
  */
-const SERIES = [
-  { id: "PCEPILFE", name: "コアPCE", cat: "インフレ動向",
-    units: "pc1", freq: "m", fmt: "pct", goodWhenDown: true,
-    note: "前年比・食品/エネルギー除く" },
-  { id: "CPILFESL", name: "コアCPI", cat: "インフレ動向",
-    units: "pc1", freq: "m", fmt: "pct", goodWhenDown: true,
-    note: "前年比・食品/エネルギー除く" },
-  { id: "UNRATE", name: "失業率", cat: "雇用状況",
-    units: "lin", freq: "m", fmt: "pct", goodWhenDown: true,
-    note: "" },
-  { id: "PAYEMS", name: "非農業部門雇用者数", cat: "雇用状況",
-    units: "chg", freq: "m", fmt: "man10", goodWhenDown: false,
-    note: "前月差" },
-  { id: "ICSA", name: "新規失業保険申請", cat: "雇用状況",
-    units: "lin", freq: "w", fmt: "man", goodWhenDown: true,
-    note: "週次" },
-  { id: "ECIWAG", name: "雇用コスト指数（賃金）", cat: "賃金インフレ",
-    units: "pc1", freq: "q", fmt: "pct", goodWhenDown: true,
-    note: "前年比・四半期" },
-  { id: "CES0500000003", name: "平均時給（民間）", cat: "賃金インフレ",
-    units: "pc1", freq: "m", fmt: "pct", goodWhenDown: true,
-    note: "前年比" },
-];
-
-const CATEGORIES = ["インフレ動向", "雇用状況", "賃金インフレ"];
-/* freq → [取得開始の遡り月数, スパークラインに描く点数] */
-const FREQ_CONF = { m: [30, 24], w: [14, 52], q: [42, 12], d: [13, 260] };
+let SERIES = [];
+/* freq → スパークラインに描く点数 */
+const SPARK_POINTS = { m: 24, w: 52, q: 12, d: 260 };
 
 /* ── フォーマッタ ──
  * 差分は表示と同じ丸め精度で計算する（元データの端数で
@@ -328,10 +307,12 @@ function fmtDate(s, iso) {
   return `${y}年${m}月`;
 }
 /* ── 「今日」の日付 ──
- * URL に ?today=YYYY-MM-DD を付けると上書きできる（特定の日の表示を再現して
- * 確かめるため）。上書きが無いとき、残り日数の表示には端末の日付を、
- * 米国の予定（FOMC・入札）が過ぎたかどうかの判定にはUTCの日付を使う
- * （日本の朝はまだ米国の前日なので、UTCのほうが米国の日付に近い）。
+ * この画面が「今日」を使うのは、残り日数の表示（端末の日付）と、データの古さの
+ * 警告（UTCの日付）だけ。URL に ?today=YYYY-MM-DD を付けると上書きできる（特定の日の
+ * 表示を再現して確かめるため）。
+ * 米国の予定（FOMC・入札）が過ぎたかどうかは、data.json を作るときに derive.py が
+ * UTCの日付（derived.today）で判定している。そちらの日付を変えて確かめるには
+ * python3 fetch_data.py --rederive <data.json> --today YYYY-MM-DD --out <出力先> を使う。
  */
 const TODAY_OVERRIDE = (() => {
   const v = new URLSearchParams(location.search).get("today");
@@ -432,43 +413,51 @@ function bundleAgeHours(generatedAt) {
   }
   return (Date.now() - t) / 3600000;
 }
-function startDate(s) {
-  const d = new Date();
-  d.setMonth(d.getMonth() - FREQ_CONF[s.freq][0]);
-  return d.toISOString().slice(0, 10);
-}
 
-/* ── DOM構築 ── */
+/* ── DOM構築 ──
+ * 実績カードは、data.json の系列の定義（meta.series）を読んでから作る。
+ * セクションは、定義に出てくる順に並べる。定義が前回と同じなら作り直さない。
+ */
 const sectionsEl = document.getElementById("sections");
-const cards = {};
-for (const cat of CATEGORIES) {
-  const sec = document.createElement("section");
-  sec.innerHTML = `<h2>${cat}</h2>`;
-  const grid = document.createElement("div");
-  grid.className = "grid";
-  sec.appendChild(grid);
-  sectionsEl.appendChild(sec);
-  for (const s of SERIES.filter(x => x.cat === cat)) {
-    const card = document.createElement("div");
-    card.className = "card loading";
-    card.innerHTML = `
-      <div class="card-head">
-        <span class="card-label">${s.name}</span>
-        <span class="card-sid">${s.id}</span>
-      </div>
-      <div class="card-value-row">
-        <span class="card-value">—</span><span class="card-unit"></span>
-      </div>
-      <div class="card-meta">${s.note || "&nbsp;"}</div>
-      <div class="card-delta">&nbsp;</div>
-      <div class="card-release" hidden></div>
-      <svg class="spark" preserveAspectRatio="none"></svg>`;
-    card.addEventListener("click", (e) => {
-      if (e.target.closest("svg")) return; // スパークライン操作中の誤クリック防止
-      window.open("https://fred.stlouisfed.org/series/" + s.id, "_blank");
-    });
-    grid.appendChild(card);
-    cards[s.id] = card;
+let cards = {};
+let cardsBuiltFor = "";
+
+function buildCards(defs) {
+  const signature = JSON.stringify(defs);
+  if (signature === cardsBuiltFor) return;
+  cardsBuiltFor = signature;
+  SERIES = defs;
+  cards = {};
+  sectionsEl.innerHTML = "";
+  for (const cat of [...new Set(defs.map(s => s.cat))]) {
+    const sec = document.createElement("section");
+    sec.innerHTML = `<h2>${cat}</h2>`;
+    const grid = document.createElement("div");
+    grid.className = "grid";
+    sec.appendChild(grid);
+    sectionsEl.appendChild(sec);
+    for (const s of defs.filter(x => x.cat === cat)) {
+      const card = document.createElement("div");
+      card.className = "card loading";
+      card.innerHTML = `
+        <div class="card-head">
+          <span class="card-label">${s.name}</span>
+          <span class="card-sid">${s.id}</span>
+        </div>
+        <div class="card-value-row">
+          <span class="card-value">—</span><span class="card-unit"></span>
+        </div>
+        <div class="card-meta">${s.note || "&nbsp;"}</div>
+        <div class="card-delta">&nbsp;</div>
+        <div class="card-release" hidden></div>
+        <svg class="spark" preserveAspectRatio="none"></svg>`;
+      card.addEventListener("click", (e) => {
+        if (e.target.closest("svg")) return; // スパークライン操作中の誤クリック防止
+        window.open("https://fred.stlouisfed.org/series/" + s.id, "_blank");
+      });
+      grid.appendChild(card);
+      cards[s.id] = card;
+    }
   }
 }
 
@@ -476,7 +465,7 @@ for (const cat of CATEGORIES) {
 const SPX_W = 240, SPX_H = 52, PAD = 6;
 
 function drawSpark(svg, s, obs) {
-  const pts = obs.slice(-FREQ_CONF[s.freq][1]);
+  const pts = obs.slice(-SPARK_POINTS[s.freq]);
   if (pts.length < 2) { svg.innerHTML = ""; return; }
   const vals = pts.map(p => p.value);
   const min = Math.min(...vals), max = Math.max(...vals);
@@ -588,321 +577,20 @@ function renderCard(s, payload) {
   drawSpark(card.querySelector(".spark"), s, obs);
 }
 
-function renderError(s, err) {
+function renderError(s) {
   const card = cards[s.id];
   card.classList.remove("loading");
-  const msg = err === "no_api_key" ? "APIキー未設定"
-            : err === "fred_rejected" ? "APIキーが無効"
-            : "取得エラー";
-  card.querySelector(".card-delta").innerHTML = `<span class="err">${msg}</span>`;
+  card.querySelector(".card-delta").innerHTML = `<span class="err">取得エラー</span>`;
 }
 
 /* ══ 予測・政策バイアス ══════════════════════════════════
  * 実績カードとは別に、FREDの追加系列・クリーブランド連銀ナウキャスト・
  * FF金利先物（Yahoo Finance経由）から「タカ/ハト」「インフレモメンタム」
- * 「金利パス（FF先物）」「次回発表予想」を導出する。
- * 計算式と前提はページ下部「内訳と計算方法」に明記。
+ * 「金利パス（FF先物）」「次回発表予想」を出す。
+ * 計算は derive.py が行い、結果が data.json の derived に入っている
+ * （スコア、成分、判定の文言 label と色 cls、FOMC の会合ごとの確率）。
+ * ここでは表示だけを行う。計算式と前提はページ下部「内訳と計算方法」に明記。
  */
-const FORECAST_SERIES = [
-  { id: "PCEPILFE",  months: 30 },  // コアPCE指数水準
-  { id: "CPILFESL",  months: 30 },  // コアCPI指数水準
-  { id: "EFFR",      months: 3 },   // 実効FF金利
-  { id: "NROU",      months: 18 },  // 自然失業率（CBO）
-  { id: "DGS2",      months: 3 },   // 2年債利回り
-  { id: "DGS10",     months: 3 },   // 10年債利回り（実質金利カードの名目分解用）
-  { id: "DFII10",    months: 13 },  // 10年実質金利（TIPS。専用カードに1年推移）
-  { id: "EXPINF1YR", months: 6 },   // 1年期待インフレ
-  { id: "SP500",        months: 15 },  // S&P500（125日MA・52週高値用）
-  { id: "VIXCLS",       months: 2 },   // VIX
-  { id: "BAMLH0A0HYM2", months: 13 },  // ハイイールド債OAS（専用カードに1年推移）
-  { id: "NIKKEI225",    months: 15 },  // 日経225（125日MA・52週高値・実現ボラ用）
-  { id: "CES0500000003", months: 30 }, // 平均時給の水準（賃金モメンタム用）
-  { id: "ECIWAG",        months: 42 }, // ECI指数水準・四半期（賃金モメンタム用）
-  { id: "SAHMREALTIME",  months: 18 }, // サームルール（リアルタイム公式値。雇用モメンタム用）
-];
-
-/* FOMC決定日（会合2日目）。出典: https://www.federalreserve.gov/monetarypolicy/fomccalendars.htm
- * 静的登録のため、毎年翌年分の公表後にここへ追記が必要（2027年分は暫定日程）。 */
-const FOMC_DECISIONS = [
-  "2026-01-28", "2026-03-18", "2026-04-29", "2026-06-17",
-  "2026-07-29", "2026-09-16", "2026-10-28", "2026-12-09",
-  "2027-01-27", "2027-03-17", "2027-04-28", "2027-06-09",
-  "2027-07-28", "2027-09-15", "2027-10-27", "2027-12-08",
-];
-
-function monthsBackISO(n) {
-  const d = new Date();
-  d.setMonth(d.getMonth() - n);
-  return d.toISOString().slice(0, 10);
-}
-
-/* ── 導出計算 ── */
-const monthIndex = iso => Number(iso.slice(0, 4)) * 12 + Number(iso.slice(5, 7)) - 1;
-const ANNUALIZE_MAX_GAP = 3;  // 基準月の代用を認める最大のずれ（ヶ月）
-
-/* 指数水準の観測値（{date, value} の昇順）について、最新の月から back ヶ月前までの
- * 変化を年率換算（%）する。配列の位置ではなく日付で基準月を探すので、途中に
- * 欠損月があっても期間がずれない。基準月そのものが欠損しているときは、それより前で
- * 最も近い月を基準にして実際の月数で年率換算し、approx=true（概算）を返す
- * （fetch_data.py の yoy_from_levels と同じ考え方）。
- */
-function annualizedAt(obs, back) {
-  if (!obs.length) return null;
-  const last = obs[obs.length - 1];
-  const target = monthIndex(last.date) - back;
-  let base = null;
-  for (const o of obs) {
-    if (monthIndex(o.date) > target) break;
-    base = o;
-  }
-  if (!base || base.value <= 0) return null;
-  const months = monthIndex(last.date) - monthIndex(base.date);
-  if (months > back + ANNUALIZE_MAX_GAP) return null;
-  return { value: (Math.pow(last.value / base.value, 12 / months) - 1) * 100,
-           approx: months !== back };
-}
-
-function computeForecast(fs) {
-  const obsOf = id => (fs[id] && fs[id].observations) || [];
-  const levels = id => obsOf(id).map(o => o.value);
-  const lastVal = id => {
-    const obs = obsOf(id);
-    return obs.length ? obs[obs.length - 1].value : null;
-  };
-  // 月次の指数水準 → 3ヶ月年率・6ヶ月年率・前年比。approx は概算になった項目
-  const momOf = id => {
-    const obs = obsOf(id);
-    const a3 = annualizedAt(obs, 3), a6 = annualizedAt(obs, 6), a12 = annualizedAt(obs, 12);
-    if (!a3 || !a6 || !a12) return null;
-    return { ann3: a3.value, ann6: a6.value, yoy: a12.value,
-             approx: { ann3: a3.approx, ann6: a6.approx, yoy: a12.approx } };
-  };
-
-  const cpi = momOf("CPILFESL");
-  const pce = momOf("PCEPILFE");
-  const momentum = cpi && pce ? {
-    cpi, pce,
-    score: ((cpi.ann3 - cpi.yoy) + (pce.ann3 - pce.yoy)) / 2,  // pp
-    deflation: (cpi.ann3 + pce.ann3) / 2 < 0,
-  } : null;
-
-  const unObs = (lastPayloads.UNRATE || {}).observations || [];
-  const unrate = unObs.length ? unObs[unObs.length - 1].value : null;
-  const effr = lastVal("EFFR"), nrou = lastVal("NROU");
-  const dgs2 = lastVal("DGS2");
-  const exp1 = lastVal("EXPINF1YR");
-  const pi = pce ? pce.yoy : null;  // コアPCE前年比をインフレ率とする
-
-  let policy = null;
-  if ([pi, unrate, effr, nrou, dgs2, exp1].every(v => v != null)) {
-    // テイラールール: i* = π + r*(0.5) + 0.5(π−2) + (u*−u)
-    const istar = pi + 0.5 + 0.5 * (pi - 2) + (nrou - unrate);
-    const taylorGap = istar - effr;        // +なら引き締め不足 = タカ圧力
-    const mkt = dgs2 - effr;               // +なら利上げ織り込み
-    const expGap = exp1 - 2;               // 期待インフレの2%超過
-    const raw = 0.4 * (taylorGap / 2) + 0.4 * (mkt / 1.5) + 0.2 * (expGap / 1);
-    policy = {
-      score: Math.max(-1, Math.min(1, raw)) * 100,
-      istar, taylorGap, mkt, expGap, pi, unrate, nrou, effr, exp1,
-    };
-  }
-
-  // 株式市場センチメント: モメンタム相場=+100 ↔ 急落恐怖=−100
-  // CNN Fear & Greed と同系の成分をFREDデータで自前計算（アンカーは歴史的水準の固定値）
-  const clamp1 = v => Math.max(-1, Math.min(1, v));
-  let market = null;
-  const sp = levels("SP500"), vix = lastVal("VIXCLS"), hyoas = lastVal("BAMLH0A0HYM2");
-  if (sp.length >= 252 && vix != null && hyoas != null) {
-    const price = sp[sp.length - 1];
-    const ma125 = sp.slice(-125).reduce((a, b) => a + b, 0) / 125;
-    const hi52 = Math.max(...sp.slice(-252));
-    const momPct = (price / ma125 - 1) * 100;   // 125日線乖離（%）
-    const ddPct = (price / hi52 - 1) * 100;     // 52週高値からの下落率（%）
-    const c = {
-      momentum: clamp1(momPct / 8),             // ±8%乖離でフルスケール
-      drawdown: clamp1(1 + ddPct / 10),         // 高値圏=+1、−10%調整=0、−20%弱気=−1
-      vix: clamp1((22 - vix) / 10),             // VIX12=+1、22=0、32=−1
-      credit: clamp1((4.5 - hyoas) / 2),        // OAS2.5%=+1、4.5%=0、6.5%=−1
-    };
-    market = {
-      score: 100 * (0.3 * c.momentum + 0.2 * c.drawdown + 0.3 * c.vix + 0.2 * c.credit),
-      c, price, ma125, hi52, momPct, ddPct, vix, hyoas,
-    };
-  }
-
-  // 日経225センチメント: 構成は米国版と同系。日経VI・日本の信用スプレッドは
-  // 無料日次ソースが無いため、実現ボラ+米VIXと円レート（急円高=リスクオフ）で代替。
-  let nikkei = null;
-  const nk = levels("NIKKEI225");
-  const jpy = levels("USDJPY");
-  if (nk.length >= 252 && vix != null) {
-    const price = nk[nk.length - 1];
-    const ma125 = nk.slice(-125).reduce((a, b) => a + b, 0) / 125;
-    const hi52 = Math.max(...nk.slice(-252));
-    const momPct = (price / ma125 - 1) * 100;
-    const ddPct = (price / hi52 - 1) * 100;
-    const rets = [];
-    for (let i = nk.length - 20; i < nk.length; i++) rets.push(Math.log(nk[i] / nk[i - 1]));
-    const mean = rets.reduce((a, b) => a + b, 0) / rets.length;
-    const rv = Math.sqrt(rets.reduce((a, b) => a + (b - mean) ** 2, 0) / (rets.length - 1))
-             * Math.sqrt(250) * 100;  // 20日実現ボラ（年率%）
-    const fxPct = jpy.length >= 26
-      ? (jpy[jpy.length - 1] / jpy[jpy.length - 26] - 1) * 100 : null;  // 25日円変化率
-    const c = {
-      momentum: clamp1(momPct / 10),        // 日経は高ボラのため±10%でフルスケール
-      drawdown: clamp1(1 + ddPct / 12),     // 高値=+1、−12%=0、−24%=−1
-      rvol: clamp1((20 - rv) / 8),          // 実現ボラ12%=+1、20%=0、28%=−1
-      vix: clamp1((22 - vix) / 10),
-    };
-    // 円成分（+円安=追い風）。取得不可時は米HY OASで代替
-    let fifth = null, fxFallback = false;
-    if (fxPct != null) {
-      c.yen = clamp1(fxPct / 4);
-      fifth = c.yen;
-    } else if (hyoas != null) {
-      c.credit = clamp1((4.5 - hyoas) / 2);
-      fifth = c.credit;
-      fxFallback = true;
-    }
-    if (fifth != null) {
-      nikkei = {
-        score: 100 * (0.3 * c.momentum + 0.2 * c.drawdown + 0.15 * c.rvol + 0.15 * c.vix + 0.2 * fifth),
-        c, price, momPct, ddPct, rv, vix, fxPct, hyoas, fxFallback,
-        jpyLatest: jpy.length ? jpy[jpy.length - 1] : null,
-      };
-    }
-  }
-
-  // 賃金モメンタム: 平均時給(月次)とECI(四半期)の「直近年率 − 前年比」の平均
-  // （インフレ・モメンタムと同じ2系列構成。ECI欠損時は平均時給のみ）
-  let wage = null;
-  const ahe = momOf("CES0500000003");
-  // ECIは四半期（観測日は四半期初月）。3ヶ月前比の年率=QoQ年率、12ヶ月前比=前年比
-  let eci = null;
-  const eciQ = annualizedAt(obsOf("ECIWAG"), 3), eciY = annualizedAt(obsOf("ECIWAG"), 12);
-  if (eciQ && eciY) {
-    eci = { annQ: eciQ.value, yoy: eciY.value,
-            approx: { annQ: eciQ.approx, yoy: eciY.approx } };
-  }
-  if (ahe) {
-    const aheScore = ahe.ann3 - ahe.yoy;
-    const eciScore = eci ? eci.annQ - eci.yoy : null;
-    wage = { ahe, eci, aheScore, eciScore,
-             score: eciScore != null ? (aheScore + eciScore) / 2 : aheScore };
-  }
-
-  // 雇用モメンタム: 雇用者数の増勢+サームルール+失業保険申請の複合
-  // （+100=雇用堅調 ↔ −100=急悪化。実績カードの取得済みデータを再利用）
-  let labor = null;
-  const payObs = (lastPayloads.PAYEMS || {}).observations || [];  // 前月差（千人）
-  const icObs = (lastPayloads.ICSA || {}).observations || [];     // 週次（件）
-  if (payObs.length >= 12 && unObs.length >= 12 && icObs.length >= 26) {
-    const avg = a => a.reduce((x, y) => x + y, 0) / a.length;
-    const pay = payObs.map(o => o.value);
-    const un = unObs.map(o => o.value);
-    const ic = icObs.map(o => o.value);
-    const p3 = avg(pay.slice(-3)), p12 = avg(pay.slice(-12));
-    // サームルールはFREDのリアルタイム公式値（失業率の3ヶ月平均 − その過去12ヶ月の
-    // 最小値）を使う。最新の失業率と同じ月の値がまだ無いときだけ簡易計算で代替する
-    // （簡易計算は「3ヶ月平均 − 単月の12ヶ月最小」で、公式値より大きく出やすい）。
-    const sahmObs = obsOf("SAHMREALTIME");
-    const sahmLast = sahmObs.length ? sahmObs[sahmObs.length - 1] : null;
-    const sahmOfficial = !!sahmLast
-      && sahmLast.date.slice(0, 7) >= unObs[unObs.length - 1].date.slice(0, 7);
-    const sahm = sahmOfficial ? sahmLast.value
-                              : avg(un.slice(-3)) - Math.min(...un.slice(-12));
-    const ic4 = avg(ic.slice(-4)), ic26 = avg(ic.slice(-26));
-    const icPct = (ic4 / ic26 - 1) * 100;
-    const c = {
-      payroll: clamp1((p3 - p12) / 100),   // 増勢±10万人（千人単位）でフルスケール
-      sahm: clamp1((0.25 - sahm) / 0.25),  // 0pp=+1、0.25=0、0.5pp（後退シグナル）=−1
-      claims: clamp1(-icPct / 10),         // 4週平均が26週平均±10%でフルスケール
-    };
-    labor = { score: 100 * (0.4 * c.payroll + 0.3 * c.sahm + 0.3 * c.claims),
-              c, p3, p12, sahm, sahmOfficial, ic4, ic26, icPct };
-  }
-
-  return { momentum, policy, market, nikkei, wage, labor };
-}
-
-/* ── FF金利先物からの織り込みパス ──
- * ZQ先物は「当該月のEFFR日次平均」で決済されるため、含意金利=100−価格。
- * 会合のない月の含意金利は、その時点の政策金利の織り込みそのものになる。
- */
-function addMonths(ym, k) {
-  let y = Number(ym.slice(0, 4)), m = Number(ym.slice(5, 7)) + k;
-  while (m > 12) { y++; m -= 12; }
-  return `${y}-${String(m).padStart(2, "0")}`;
-}
-
-const FOMC_SHOWN = 2;  // 確率を表示する会合の数（次回・その次）
-
-function computeFFPath(ff, fs) {
-  if (!ff || !(ff.contracts || []).length) return null;
-  const effrObs = ((fs.EFFR || {}).observations) || [];
-  const effrLast = effrObs.length ? effrObs[effrObs.length - 1] : null;
-  if (!effrLast) return null;
-  const effr = effrLast.value;
-
-  const cs = [...ff.contracts].sort((a, b) => (a.month < b.month ? -1 : 1));
-  const byMonth = {};
-  for (const c of cs) byMonth[c.month] = c;
-  const delta12m = (cs[cs.length - 1].implied - effr) * 100;  // bp
-  const points = cs.map(c => ({ date: c.month + "-01", value: c.implied }));
-
-  // 会合ごとの変更確率。会合前の金利 rStart から会合後の金利 rEnd を1会合ずつ解き、
-  // rEnd を次の会合の rStart に引き継ぐ（連鎖）。以前は「会合後最初の会合なし月」の
-  // 限月だけを見ていたため、12月→1月のように会合のある月が続くと、次の会合の
-  // 分まで1回の会合の変更幅として数えていた。
-  const hasMeeting = ym => FOMC_DECISIONS.some(d => d.startsWith(ym));
-  const solveEnd = (dec, rStart) => {
-    const ym = dec.slice(0, 7), nextYm = addMonths(ym, 1);
-    // 翌月に会合が無ければ、翌月の限月がそのまま会合後の水準（最も素直）
-    if (!hasMeeting(nextYm) && byMonth[nextYm]) return byMonth[nextYm].implied;
-    // 翌月にも会合があるときは、会合月の限月（月平均）から日数按分で解く。
-    // 新しい金利は決定日の翌日から効くので implied(M) = (d×rStart + (N−d)×rEnd)/N。
-    // 月末の会合は分母 N−d が小さくノイズを増幅するため算出しない。
-    if (byMonth[ym]) {
-      const d = Number(dec.slice(8, 10));
-      const N = new Date(Number(dec.slice(0, 4)), Number(dec.slice(5, 7)), 0).getDate();
-      if (N - d >= 5) return (N * byMonth[ym].implied - d * rStart) / (N - d);
-    }
-    return null;
-  };
-
-  const today = todayUTCISO();
-  let rate = effr;
-  // 会合は済んだがFF金利の実績にまだ反映されていない場合（新しい金利が効くのは
-  // 決定日の翌日、その実績が公表されるのはさらに翌営業日）は、その会合の分を
-  // 先に解いて出発点を進めておく。
-  for (const dec of FOMC_DECISIONS) {
-    if (dec >= effrLast.date && dec < today) {
-      const rEnd = solveEnd(dec, rate);
-      if (rEnd != null) rate = rEnd;
-    }
-  }
-  const meetings = [];
-  let chainOk = true;
-  for (const dec of FOMC_DECISIONS.filter(d => d >= today).slice(0, FOMC_SHOWN)) {
-    const rEnd = chainOk ? solveEnd(dec, rate) : null;
-    if (rEnd == null) {
-      // 1つ解けないと会合前の水準が分からないので、以降の会合も算出しない
-      chainOk = false;
-      meetings.push({ date: dec, scenarios: null });
-      continue;
-    }
-    // 変更幅を25bp刻みの隣り合う2シナリオに配分（例: +17bp → 据え置き32% / +25bp 68%）
-    const n = (rEnd - rate) / 0.25;
-    const k = Math.floor(n + 1e-9);
-    const frac = n - k;
-    const scenarios = [{ moves: k, prob: 1 - frac }, { moves: k + 1, prob: frac }]
-      .filter(s => s.prob >= 0.005);
-    meetings.push({ date: dec, rStart: rate, rEnd, diffBp: (rEnd - rate) * 100, scenarios });
-    rate = rEnd;
-  }
-  return { asOf: ff.as_of, stale: !!ff.stale, contracts: cs, points,
-           effr, delta12m, moves: delta12m / 25, meetings };
-}
 
 /* ── 半円ゲージ（SVG） ──
  * 針の位置+ゾーンラベルが本体。色（緑=沈静化方向/赤=圧力方向）は補助。
@@ -996,94 +684,67 @@ function fxError(id, msg) {
 
 const pp = (v, d = 2) => `${v >= 0 ? "+" : ""}${v.toFixed(d)}`;
 
-/* 以下の描画関数の chips は、入力データの鮮度のチップ（inputChips の結果）。 */
+/* 以下の描画関数の chips は、入力データの鮮度のチップ（inputChips の結果）。
+ * 判定の文言（label）と色（cls: good=緑 / bad=赤 / 空=色なし）は derive.py が付けている。 */
+const zoneHTML = (x, extraClass = "") =>
+  `<div class="gauge-zone${extraClass ? " " + extraClass : ""}"><span class="dot ${x.cls}"></span>${x.label}</div>`;
+
 function renderPolicyCard(p, chips = "") {
   if (!p) return fxError("fx-policy");
-  const [label, cls] =
-      p.score < -60 ? ["強いハト（利下げ圧力）", "good"]
-    : p.score < -20 ? ["ハト寄り（緩和方向）", "good"]
-    : p.score <= 20 ? ["中立", ""]
-    : p.score <= 60 ? ["タカ寄り（引き締め圧力）", "bad"]
-    :                 ["強いタカ（引き締め圧力）", "bad"];
   fxCardBody("fx-policy", `
     ${gaugeSVG(p.score, 100)}
     <div class="card-value-row">
       <span class="card-value">${p.score >= 0 ? "+" : ""}${Math.round(p.score)}</span>
     </div>
-    <div class="gauge-zone"><span class="dot ${cls}"></span>${label}</div>
+    ${zoneHTML(p)}
     <div class="card-meta">テイラー準拠 40% + 2年債織り込み 40% + 期待インフレ 20%${chips}</div>`);
 }
 
 function renderMomentumCard(m, chips = "") {
   if (!m) return fxError("fx-momentum");
   const s = m.score;
-  let [label, cls] =
-      s < -0.75 ? ["減速中（ディスインフレ）", "good"]
-    : s < -0.25 ? ["やや減速", "good"]
-    : s <= 0.25 ? ["横ばい", ""]
-    : s <= 0.75 ? ["やや加速", "bad"]
-    :             ["加速中", "bad"];
-  if (m.deflation) { label = "デフレ圏（物価下落）"; cls = "bad"; }
   fxCardBody("fx-momentum", `
     ${gaugeSVG(s, 2)}
     <div class="card-value-row">
       <span class="card-value">${pp(s)}</span><span class="card-unit">pp</span>
     </div>
-    <div class="gauge-zone"><span class="dot ${cls}"></span>${label}</div>
+    ${zoneHTML(m)}
     <div class="card-meta">コアCPI・コアPCEの「3ヶ月年率 − 前年比」の平均${chips}</div>`);
 }
 
 function renderLaborCard(l, chips = "") {
   if (!l) return fxError("fx-labor");
   const s = l.score;
-  const [label, cls] =
-      s < -60 ? ["急悪化（後退シグナル）", "bad"]
-    : s < -20 ? ["軟化（冷え込み）", "bad"]
-    : s <= 20 ? ["中立", ""]
-    : s <= 60 ? ["改善（雇用堅調）", "good"]
-    :           ["強い改善（過熱気味）", "good"];
   fxCardBody("fx-labor", `
     ${gaugeSVG(s, 100, true)}
     <div class="card-value-row">
       <span class="card-value">${s >= 0 ? "+" : ""}${Math.round(s)}</span>
     </div>
-    <div class="gauge-zone"><span class="dot ${cls}"></span>${label}</div>
+    ${zoneHTML(l)}
     <div class="card-meta">雇用者数増勢 40% + サームルール 30% + 失業保険申請 30%${chips}</div>`);
 }
 
 function renderWageCard(w, chips = "") {
   if (!w) return fxError("fx-wage");
   const s = w.score;
-  const [label, cls] =
-      s < -0.75 ? ["減速中（賃金圧力後退）", "good"]
-    : s < -0.25 ? ["やや減速", "good"]
-    : s <= 0.25 ? ["横ばい", ""]
-    : s <= 0.75 ? ["やや加速", "bad"]
-    :             ["加速中（賃金インフレ圧力）", "bad"];
   fxCardBody("fx-wage", `
     ${gaugeSVG(s, 2)}
     <div class="card-value-row">
       <span class="card-value">${pp(s)}</span><span class="card-unit">pp</span>
     </div>
-    <div class="gauge-zone"><span class="dot ${cls}"></span>${label}</div>
+    ${zoneHTML(w)}
     <div class="card-meta">平均時給・ECI賃金の「直近年率 − 前年比」の${w.eciScore != null ? "平均" : "値（ECI取得不可）"}${chips}</div>`);
 }
 
 function renderSentimentCard(id, mk, meta) {
   if (!mk) return fxError(id);
   const s = mk.score;
-  const [label, cls] =
-      s < -60 ? ["急落恐怖（パニック）", "bad"]
-    : s < -20 ? ["リスクオフ（警戒）", "bad"]
-    : s <= 20 ? ["中立", ""]
-    : s <= 60 ? ["リスクオン", "good"]
-    :           ["強いモメンタム", "good"];
   fxCardBody(id, `
     ${gaugeSVG(s, 100, true)}
     <div class="card-value-row">
       <span class="card-value">${s >= 0 ? "+" : ""}${Math.round(s)}</span>
     </div>
-    <div class="gauge-zone"><span class="dot ${cls}"></span>${label}</div>
+    ${zoneHTML(mk)}
     <div class="card-meta">${meta}</div>`);
 }
 
@@ -1099,7 +760,7 @@ const ffScenText = mt => mt.scenarios
 
 function renderFFPathCard(f, chips = "") {
   if (!f) return fxError("fx-ffpath");
-  const dir = f.delta12m > 12.5 ? "利上げ" : f.delta12m < -12.5 ? "利下げ" : "据え置き";
+  const dir = f.dir;  // 利上げ / 利下げ / 据え置き
   const moves = Math.abs(Math.round(f.moves));
   const meetingLines = f.meetings.length
     ? f.meetings.map((mt, i) =>
@@ -1350,15 +1011,14 @@ function renderBreakdown(fx, nc, ffp) {
  * 需要の強弱は直近入札の「応札倍率」と「ディーラー落札比率（最終投資家が
  * 付かなかった分の受け皿）」を、同じ年限の過去6回平均と比べて判定する。
  */
-/* 10年債・30年債は毎月入札がある。最新の結果がこの日数以上前なら、取得元が
- * 止まっていると見て「データ古い」と表示し、需要判定の色を消す
- * （fetch_data.py の AUCTION_STALE_DAYS と対応）。 */
-const AUCTION_STALE_DAYS = 45;
+/* 判定は derive.py が行う（data.json の derived.auctions）。比べる回数と、
+ * 「データ古い」とする日数は derived.params に入っている（下の params）。
+ * 10年債・30年債は毎月入札があるので、最新の結果がその日数以上前なら取得元が
+ * 止まっていると見て「データ古い」と表示し、需要判定に色を付けない。 */
 const AUCTION_CARDS = [
   ["au-10y", "10-Year", "10年債入札"],
   ["au-30y", "30-Year", "30年債入札"],
 ];
-const AUCTION_AVG_N = 6;
 const AU_SPARK = { freq: "m", fmt: "pct", dec: 3 };  // 入札は各年限とも月1回
 
 /* ハイイールド債スプレッド（ICE BofA US High Yield OAS）: 信用力の低い企業の
@@ -1413,49 +1073,28 @@ function buildAuctionDOM() {
 }
 buildAuctionDOM();
 
-function computeAuction(t) {
-  const past = (t && t.past) || [];
-  if (past.length < 2) return null;
-  const last = past[past.length - 1], prev = past[past.length - 2];
-  const base = past.slice(-1 - AUCTION_AVG_N, -1);  // 直近を除く過去N回
-  const avg = k => base.reduce((a, r) => a + r[k], 0) / base.length;
-  const avgB2c = avg("bid_to_cover"), avgDealer = avg("dealer_pct");
-  const clamp1 = v => Math.max(-1, Math.min(1, v));
-  const c = {
-    b2c: clamp1((last.bid_to_cover - avgB2c) / 0.2),     // 平均比±0.2倍でフルスケール
-    dealer: clamp1((avgDealer - last.dealer_pct) / 5),  // 平均比−5pt=+1（受け皿依存が少ない）
-  };
-  const today = todayUTCISO();
-  const next = ((t && t.upcoming) || []).find(u => u.date >= today) || null;
-  const latestDate = t.latest_date || last.date;
-  return { past, last, prev, n: base.length, avgB2c, avgDealer,
-           avgIndirect: avg("indirect_pct"), c, score: 0.5 * c.b2c + 0.5 * c.dealer, next,
-           latestDate, outdated: daysBetween(latestDate, today) >= AUCTION_STALE_DAYS };
-}
-
 const fmtOku = bn => `${Math.round(bn * 10).toLocaleString()}億ドル`;
 const auKind = r => (r.reopening ? "リオープン" : "新発");
 
-function renderAuctionCard(id, a, au) {
+/* a は判定結果（derived.auctions の1年限分）、term は入札結果の一覧（auctions.terms の1年限分） */
+function renderAuctionCard(id, a, term, au, params) {
   if (!a) return fxError(id);
   const { last, prev } = a;
-  const [label, cls] =
-      a.score >= 0.3  ? ["需要 強め", "good"]
-    : a.score <= -0.3 ? ["需要 弱め", "bad"]
-    :                   ["需要 平均並み", ""];
   const diff = Math.round((last.high_yield - prev.high_yield) * 1000) / 1000;
   const delta = diff === 0
     ? `<span class="dir">→ 変わらず</span>`
     : `<span class="dir ${diff > 0 ? "bad" : "good"}">${diff > 0 ? "▲" : "▼"} ${Math.abs(diff).toFixed(3)}pt</span>`;
   let nextLine = "次回 未発表";
   if (a.next) {
-    // 入札は米国時間。日本の日付が先に進んでいる間（負の値）は「本日」とする
+    // 入札は米国時間。日本の日付が1日先に進んでいる間は「本日」とする。
+    // それより前の日付が残っているのは、data.json が更新されていないとき
     const days = daysUntil(a.next.date);
-    nextLine = `次回 ${fmtReleaseDate(a.next.date)}（${days <= 0 ? "本日" : `あと${days}日`}）`
+    const when = days > 0 ? `あと${days}日` : days >= -1 ? "本日" : "予定日を過ぎました";
+    nextLine = `次回 ${fmtReleaseDate(a.next.date)}（${when}）`
              + (a.next.amount_bn ? `・${fmtOku(a.next.amount_bn)}` : "");
   }
   const staleChip = a.outdated
-    ? `<span class="chip" title="最新の入札結果が${AUCTION_STALE_DAYS}日以上前です。取得元の更新が止まっている可能性があります">データ古い（最新 ${fmtReleaseDate(a.latestDate)}）</span>`
+    ? `<span class="chip" title="最新の入札結果が${params.auctionStaleDays}日以上前です。取得元の更新が止まっている可能性があります">データ古い（最新 ${fmtReleaseDate(a.latestDate)}）</span>`
     : "";
   fxCardBody(id, `
     <div class="card-value-row">
@@ -1464,21 +1103,21 @@ function renderAuctionCard(id, a, au) {
     <div class="card-meta">落札利回り ・ ${fmtReleaseDate(last.date)}入札（${auKind(last)}）${last.amount_bn ? "・" + fmtOku(last.amount_bn) : ""}${staleChip}</div>
     <div class="card-delta">${delta}　前回 ${prev.high_yield.toFixed(3)}%（${fmtReleaseDate(prev.date)}）</div>
     <svg class="spark" preserveAspectRatio="none"></svg>
-    <div class="gauge-zone left"><span class="dot ${a.outdated ? "" : cls}"></span>${label}</div>
+    ${zoneHTML(a, "left")}
     <div class="card-sub">応札倍率 ${last.bid_to_cover.toFixed(2)}倍（過去${a.n}回平均 ${a.avgB2c.toFixed(2)}）</div>
     <div class="card-sub">ディーラー ${last.dealer_pct.toFixed(0)}%（平均 ${a.avgDealer.toFixed(0)}%）・ 間接 ${last.indirect_pct.toFixed(0)}%</div>
     <div class="card-release">${nextLine}${au && au.stale ? " ・ キャッシュ" : ""}</div>`);
   drawSpark(document.querySelector(`#${id} .spark`), AU_SPARK,
-            a.past.map(r => ({ date: r.date, value: r.high_yield })).slice(-12));
+            term.past.map(r => ({ date: r.date, value: r.high_yield })).slice(-12));
 }
 
-function renderAuctionBreakdown(computed, au) {
+function renderAuctionBreakdown(computed, au, params) {
   const body = document.getElementById("au-breakdown-body");
+  const terms = (au && au.terms) || {};
   let html = "";
   for (const [, key, label] of AUCTION_CARDS) {
-    const a = computed[key];
-    if (!a) continue;
-    const rows = a.past.slice(-8).reverse().map(r => `
+    if (!computed[key]) continue;
+    const rows = terms[key].past.slice(-8).reverse().map(r => `
       <tr><td>${fmtReleaseDate(r.date)}${r.reopening ? "" : " 新発"}</td>
           <td>${r.amount_bn ? Math.round(r.amount_bn * 10).toLocaleString() : "—"}</td>
           <td>${r.high_yield.toFixed(3)}%</td>
@@ -1502,10 +1141,12 @@ function renderAuctionBreakdown(computed, au) {
     応札倍率: 申込総額 ÷ 発行額。高いほど買い手が多い。
     ディーラー: 最終投資家が付かなかった分を引き受けるプライマリー・ディーラーの落札比率（競争入札分に占める%）。高いほど需要が弱い。
     間接: 海外中央銀行や運用会社などがディーラー経由で入札した分。
-    需要判定 = 応札倍率の過去${AUCTION_AVG_N}回平均との差（±0.2倍でフルスケール）50% +
-    ディーラー比率の過去${AUCTION_AVG_N}回平均との差（−5ptで強い側フルスケール）50%。
+    需要判定 = 応札倍率の過去${params.auctionAvgN}回平均との差（±0.2倍でフルスケール）50% +
+    ディーラー比率の過去${params.auctionAvgN}回平均との差（−5ptで強い側フルスケール）50%。
     +0.3以上=強め、−0.3以下=弱め。
-    最新の入札結果が${AUCTION_STALE_DAYS}日以上前のときは「データ古い」と表示し、判定の色を付けない
+    色（赤）を付けるのは「弱め」だけ。買い手が付かなかった入札は金利上昇の警戒材料として見るが、
+    「強め」はそれだけでは金利低下の材料としない。
+    最新の入札結果が${params.auctionStaleDays}日以上前のときは「データ古い」と表示し、判定の色を付けない
     （10年債・30年債は毎月入札があるので、それより古ければ取得元の更新が止まっている）。
     市場が注目する「テール」（落札利回り − 入札直前の市場利回り）は直前利回りの無料データが無いため未掲載。
     出典: ${au && au.source ? au.source : "U.S. Treasury"}${au && au.as_of ? `（${fmtReleaseDate(au.as_of)}取得${au.stale ? "・キャッシュ" : ""}）` : ""}。
@@ -1513,7 +1154,10 @@ function renderAuctionBreakdown(computed, au) {
   <div class="bd-note">
     ハイイールド債スプレッド: 信用力の低い企業の社債（ハイイールド債）の利回りが同年限の米国債をどれだけ上回るか（ICE BofA US High Yield Index のOAS、FRED経由・約1営業日遅れ）。
     企業の資金繰り不安が高まると拡大し、株の急落に先行・同時進行しやすい。
-    判定: 7%以上=危機水準、5%以上=信用ストレス、それ未満では約1ヶ月前との差が+1.0pt以上=急拡大・+0.5pt以上=拡大中、3.5%未満=低水準、それ以外=平常。
+    判定: 7%以上=危機水準、5%以上=信用ストレス、それ未満では約1ヶ月前との差が+1.0pt以上=急拡大・+0.5pt以上=拡大中。
+    どれにも当たらないときは、1年レンジ（直近約260営業日の最小〜最大）の中での位置で言い分ける:
+    上から2割以内=1年レンジ上限付近、下から2割以内でかつ3.5%未満=低水準、それ以外=平常
+    （水準が低くても、この1年の中では高いほうにあるときに「低水準」としないため）。
     水準の参考: 2020年3月のコロナ急落時 8.8%、2008年12月の金融危機時 約22%。
   </div>
   <div class="bd-note">
@@ -1526,41 +1170,21 @@ function renderAuctionBreakdown(computed, au) {
   body.innerHTML = html;
 }
 
-/* 日次系列の直近値・約1ヶ月前（暦30日前以前の最後の観測）との差・1年レンジ */
-function dailyStats(entry) {
-  const obs = (entry && entry.observations) || [];
-  if (obs.length < 30) return null;
-  const last = obs[obs.length - 1];
-  const cut = new Date(last.date);
-  cut.setDate(cut.getDate() - 30);
-  const cutISO = cut.toISOString().slice(0, 10);
-  const mAgo = [...obs].reverse().find(o => o.date <= cutISO) || obs[0];
-  const yr = obs.slice(-FREQ_CONF.d[1]).map(o => o.value);
-  return { obs, last, mAgo, chg1m: last.value - mAgo.value,
-           lo: Math.min(...yr), hi: Math.max(...yr), stale: !!entry.stale };
-}
-
 function chg1mDelta(ch) {
   return ch === 0
     ? `<span class="dir">→ 変わらず</span>`
     : `<span class="dir ${ch > 0 ? "bad" : "good"}">${ch > 0 ? "▲" : "▼"} ${Math.abs(ch).toFixed(2)}pt</span>`;
 }
 
-function renderRealYieldCard(r, nominalEntry) {
+/* 日次系列のカード。r・h は統計と判定（derived.daily の1系列分: 直近値 last、約1ヶ月前 mAgo と
+ * その差 chg1m、1年レンジ lo〜hi、判定）、entry は観測値そのもの（スパークライン用）。 */
+function renderRealYieldCard(r, entry) {
   if (!r) return fxError(RY_CARD);
   const v = r.last.value, ch = Math.round(r.chg1m * 100) / 100;
-  const [label, cls] =
-      v >= 2.5 ? ["強い引き締め", "bad"]
-    : v >= 2.0 ? ["引き締め的", "bad"]
-    : v >= 1.0 ? ["中立圏", ""]
-    : v >= 0   ? ["緩和的", ""]
-    :            ["マイナス（超緩和）", ""];
-  // 名目 = 実質 + 期待インフレ（同じ日の名目10年債利回りで分解）
-  const nObs = (nominalEntry && nominalEntry.observations) || [];
-  const n = nObs.find(o => o.date === r.last.date);
-  const split = n
-    ? `<span class="nw">名目 ${n.value.toFixed(2)}%</span> = <span class="nw">実質 ${v.toFixed(2)}%</span>`
-      + ` + <span class="nw">期待インフレ ${(n.value - v).toFixed(2)}%</span>`
+  // 名目 = 実質 + 期待インフレ（nominal は同じ日の名目10年債利回り。無ければ分解を出さない）
+  const split = r.nominal != null
+    ? `<span class="nw">名目 ${r.nominal.toFixed(2)}%</span> = <span class="nw">実質 ${v.toFixed(2)}%</span>`
+      + ` + <span class="nw">期待インフレ ${(r.nominal - v).toFixed(2)}%</span>`
     : "";
   fxCardBody(RY_CARD, `
     <div class="card-value-row">
@@ -1569,23 +1193,16 @@ function renderRealYieldCard(r, nominalEntry) {
     <div class="card-meta">${fmtReleaseDate(r.last.date)}時点 ・ 物価連動国債（TIPS）の利回り${oldChip(r.last.date, STALE_DAILY_DAYS)}${r.stale ? chipHTML("キャッシュ", CACHE_TITLE) : ""}</div>
     <div class="card-delta">${chg1mDelta(ch)}　1ヶ月前 ${r.mAgo.value.toFixed(2)}%（${fmtReleaseDate(r.mAgo.date)}）</div>
     <svg class="spark" preserveAspectRatio="none"></svg>
-    <div class="gauge-zone left"><span class="dot ${cls}"></span>${label}</div>
+    ${zoneHTML(r, "left")}
     ${split ? `<div class="card-sub">${split}</div>` : ""}
     <div class="card-sub">1年レンジ ${r.lo.toFixed(2)}〜${r.hi.toFixed(2)}%</div>
     <div class="card-release">参考: <span class="nw">2008年11月 3.15%</span> ・ <span class="nw">2023年10月 2.52%</span> ・ <span class="nw">2021年8月 −1.19%</span></div>`);
-  drawSpark(document.querySelector(`#${RY_CARD} .spark`), DAILY_SPARK, r.obs);
+  drawSpark(document.querySelector(`#${RY_CARD} .spark`), DAILY_SPARK, entry.observations);
 }
 
-function renderHYCard(h) {
+function renderHYCard(h, entry) {
   if (!h) return fxError(HY_CARD);
   const v = h.last.value, ch = Math.round(h.chg1m * 100) / 100;
-  const [label, cls] =
-      v >= 7     ? ["危機水準（2008年・2020年級）", "bad"]
-    : v >= 5     ? ["信用ストレス", "bad"]
-    : ch >= 1.0  ? ["急拡大（要警戒）", "bad"]
-    : ch >= 0.5  ? ["拡大中（警戒）", "bad"]
-    : v < 3.5    ? ["低水準（楽観）", "good"]
-    :              ["平常", ""];
   const delta = chg1mDelta(ch);
   fxCardBody(HY_CARD, `
     <div class="card-value-row">
@@ -1594,57 +1211,30 @@ function renderHYCard(h) {
     <div class="card-meta">${fmtReleaseDate(h.last.date)}時点 ・ 米国債に対する上乗せ金利（OAS）${oldChip(h.last.date, STALE_DAILY_DAYS)}${h.stale ? chipHTML("キャッシュ", CACHE_TITLE) : ""}</div>
     <div class="card-delta">${delta}　1ヶ月前 ${h.mAgo.value.toFixed(2)}%（${fmtReleaseDate(h.mAgo.date)}）</div>
     <svg class="spark" preserveAspectRatio="none"></svg>
-    <div class="gauge-zone left"><span class="dot ${cls}"></span>${label}</div>
+    ${zoneHTML(h, "left")}
     <div class="card-sub">1年レンジ ${h.lo.toFixed(2)}〜${h.hi.toFixed(2)}%</div>
     <div class="card-release">参考: 2020年3月 8.8% ・ 2008年12月 約22%</div>`);
-  drawSpark(document.querySelector(`#${HY_CARD} .spark`), DAILY_SPARK, h.obs);
+  drawSpark(document.querySelector(`#${HY_CARD} .spark`), DAILY_SPARK, entry.observations);
 }
 
-function renderAuctions(au) {
+function renderAuctions(computed, au, params) {
   const terms = (au && au.terms) || {};
-  const computed = {};
   for (const [id, key] of AUCTION_CARDS) {
-    computed[key] = computeAuction(terms[key]);
-    renderAuctionCard(id, computed[key], au);
+    renderAuctionCard(id, computed[key], terms[key], au, params);
   }
-  renderAuctionBreakdown(computed, au);
+  renderAuctionBreakdown(computed, au, params);
 }
 
-async function loadForecast(bundle, force) {
-  let fs, nc = null, ff = null, au = null;
-  if (bundle) {
-    fs = bundle.forecast_series || {};
-    nc = bundle.nowcast || null;
-    ff = bundle.ff_futures || null;
-    au = bundle.auctions || null;
-  } else {
-    fs = {};
-    await Promise.all(FORECAST_SERIES.map(async (d) => {
-      try {
-        const res = await fetch(`/api/series?id=${d.id}&units=lin&start=${monthsBackISO(d.months)}`
-                              + (force ? "&refresh=1" : ""));
-        if (res.ok) fs[d.id] = await res.json();
-      } catch { /* 個別失敗はカード側で表示 */ }
-    }));
-    try {
-      const res = await fetch("/api/nowcast" + (force ? "?refresh=1" : ""));
-      if (res.ok) nc = await res.json();
-    } catch { /* フォールバック表示 */ }
-    try {
-      const res = await fetch("/api/usdjpy" + (force ? "?refresh=1" : ""));
-      if (res.ok) fs.USDJPY = await res.json();
-    } catch { /* 円成分はHY OASで代替 */ }
-    try {
-      const res = await fetch("/api/fffutures" + (force ? "?refresh=1" : ""));
-      if (res.ok) ff = await res.json();
-    } catch { /* カードは縮退表示 */ }
-    try {
-      const res = await fetch("/api/auctions" + (force ? "?refresh=1" : ""));
-      if (res.ok) au = await res.json();
-    } catch { /* カードは縮退表示 */ }
-  }
-  const fx = computeForecast(fs);
-  const ffp = computeFFPath(ff, fs);
+/* ── 表示 ──
+ * スコア・判定・会合ごとの確率などは、data.json の derived に入っている
+ * （計算は derive.py。fetch_data.py が data.json を作るときに呼ぶ）。
+ * この画面では計算せず、表示するだけ。
+ */
+function renderForecast(bundle) {
+  const fs = bundle.forecast_series || {};
+  const nc = bundle.nowcast || null;
+  const dv = bundle.derived;
+  const fx = dv.forecast, ffp = dv.ff_path;
   const chipsFor = id => inputChips(fs, CARD_INPUTS[id]);
   renderPolicyCard(fx.policy, chipsFor("fx-policy"));
   renderMomentumCard(fx.momentum, chipsFor("fx-momentum"));
@@ -1662,27 +1252,35 @@ async function loadForecast(bundle, force) {
   renderNowcastCard("fx-nc-cpi", nc, "cpi_core", "cpi", "CPI", fx.momentum, "CPILFESL");
   renderNowcastCard("fx-nc-pce", nc, "pce_core", "pce", "PCE", fx.momentum, "PCEPILFE");
   renderBreakdown(fx, nc, ffp);
-  renderRealYieldCard(dailyStats(fs[RY_SID]), fs.DGS10);
-  renderHYCard(dailyStats(fs[HY_SID]));
-  renderAuctions(au);
+  renderRealYieldCard(dv.daily[RY_SID], fs[RY_SID]);
+  renderHYCard(dv.daily[HY_SID], fs[HY_SID]);
+  renderAuctions(dv.auctions, bundle.auctions || null, dv.params);
 }
 
 /* ── データ取得 ──
- * GitHub Pages では Actions が生成した静的 data.json を読む。
- * ローカル(serve.py)には data.json が無いので /api のライブ取得になる。
+ * 読むのは data.json だけ。公開サイトでは GitHub Actions が作ったもの、手元（serve.py）では
+ * その場で作ったものが返る。どちらも fetch_data.py の build_bundle() が作る同じ形。
+ * 戻り値は { bundle } か { error, detail }。
  */
 const banner = document.getElementById("banner");
 
 async function loadBundle(force) {
+  let res;
   try {
-    const res = await fetch("data.json" + (force ? "?t=" + Date.now() : ""),
-                            { cache: "no-store" });
-    if (!res.ok) return null;
-    const bundle = await res.json();
-    return bundle && bundle.series ? bundle : null;
+    // refresh=1 は serve.py に作り直しを頼む合図（静的な配信先では無視される）
+    res = await fetch("data.json" + (force ? "?refresh=1&t=" + Date.now() : ""),
+                      { cache: "no-store" });
   } catch {
-    return null;
+    return { error: "network" };
   }
+  let data = null;
+  try {
+    data = await res.json();
+  } catch { /* JSON ではない応答（ログイン画面に飛ばされた場合など） */ }
+  if (!res.ok) return { error: (data && data.error) || "http", detail: data && data.detail };
+  if (!data || !data.series) return { error: "bad_data" };
+  if (!data.derived || !data.meta || !Array.isArray(data.meta.series)) return { error: "old_format" };
+  return { bundle: data };
 }
 
 /* data.json が長時間作り直されていなければ、ページ上部に警告を出す。
@@ -1701,60 +1299,73 @@ function showStaleBanner(generatedAt) {
   banner.classList.add("show", "warn");
 }
 
-async function loadAll(force) {
-  const btn = document.getElementById("refresh");
-  btn.disabled = true;
-  banner.classList.remove("show", "warn");
+const escapeHTML = s => String(s).replace(/[&<>"]/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
 
-  const bundle = await loadBundle(force);
-  if (bundle) {
-    for (const s of SERIES) {
-      const payload = bundle.series[s.id];
-      if (payload) renderCard(s, payload);
-      else renderError(s, "missing");
-    }
-    await loadForecast(bundle, force);
-    document.getElementById("updated").textContent =
-      "データ更新: " + new Date(bundle.generated_at)
-        .toLocaleString("ja-JP", { dateStyle: "short", timeStyle: "short" });
-    showStaleBanner(bundle.generated_at);
-    btn.disabled = false;
-    return;
-  }
-
-  let noKey = false, badKey = false;
-
-  await Promise.all(SERIES.map(async (s) => {
-    const url = `/api/series?id=${s.id}&units=${s.units}&start=${startDate(s)}`
-              + (force ? "&refresh=1" : "");
-    try {
-      const res = await fetch(url);
-      const data = await res.json();
-      if (res.ok) {
-        renderCard(s, data);
-      } else {
-        if (data.error === "no_api_key") noKey = true;
-        if (data.error === "fred_rejected") badKey = true;
-        renderError(s, data.error);
-      }
-    } catch {
-      renderError(s, "network");
-    }
-  }));
-
-  await loadForecast(null, force);
-
-  if (noKey || badKey) {
+/* data.json を読めなかったときの案内。hasData は、前に読み込んだ内容を表示中かどうか */
+function showLoadError(result, hasData) {
+  const kept = hasData ? "表示しているのは、前回読み込んだ内容です。" : "";
+  if (result.error === "no_api_key") {
     banner.innerHTML = `
-      <strong>FRED APIキーの設定が必要です${badKey ? "（現在のキーは無効です）" : ""}。</strong><br>
+      <strong>FRED APIキーの設定が必要です。</strong><br>
       1. <a href="https://fredaccount.stlouisfed.org/apikeys" target="_blank">FREDのAPIキー発行ページ</a>で無料アカウントを作成しキーを取得<br>
       2. このフォルダの <code>config.example.json</code> を <code>config.json</code> にコピーし、キーを記入<br>
       3. <code>python3 serve.py</code> を再起動してこのページを再読み込み`;
     banner.classList.add("show");
+    return;
   }
+  if (result.error === "build_failed") {
+    // 手元のサーバー（serve.py）がデータを作れなかった
+    banner.innerHTML = `
+      <strong>データを取得できませんでした。</strong><br>
+      ${escapeHTML(result.detail || "原因は serve.py を動かしている画面に出ています。")}<br>
+      FRED APIキー（<code>config.json</code>）が正しいか、ネットワークにつながっているかを確かめて、「最新に更新」を押してください。${kept}`;
+    banner.classList.add("show", "warn");
+    return;
+  }
+  banner.innerHTML = `
+    <strong>データを読み込めませんでした。</strong><br>
+    ページを再読み込みしてください。${kept}
+    閲覧にログインが必要な場合は、ログインの期限が切れていると読み込めません（再読み込みするとログイン画面に進みます）。`;
+  banner.classList.add("show", "warn");
+}
 
-  document.getElementById("updated").textContent =
-    "取得: " + new Date().toLocaleString("ja-JP", { dateStyle: "short", timeStyle: "short" });
+let shown = false;  // 一度でもデータを表示できたか
+
+async function loadAll(force) {
+  const btn = document.getElementById("refresh");
+  const updatedEl = document.getElementById("updated");
+  btn.disabled = true;
+  banner.classList.remove("show", "warn");
+  // 手元のサーバーはその場でデータを取りにいくので、時間がかかる。待っている間に一言出す
+  const before = updatedEl.textContent;
+  const slow = setTimeout(() => {
+    updatedEl.textContent = "データを取得中…（手元のサーバーでは1分ほどかかります）";
+  }, 3000);
+
+  const result = await loadBundle(force);
+  clearTimeout(slow);
+  updatedEl.textContent = before;
+
+  if (result.bundle) {
+    const bundle = result.bundle;
+    buildCards(bundle.meta.series);
+    for (const k of Object.keys(lastPayloads)) delete lastPayloads[k];
+    for (const s of SERIES) {
+      const payload = bundle.series[s.id];
+      if (payload) renderCard(s, payload);
+      else renderError(s);
+    }
+    renderForecast(bundle);
+    forecastEl.hidden = false;
+    updatedEl.textContent =
+      "データ更新: " + new Date(bundle.generated_at)
+        .toLocaleString("ja-JP", { dateStyle: "short", timeStyle: "short" });
+    showStaleBanner(bundle.generated_at);
+    shown = true;
+  } else {
+    if (!shown) sectionsEl.innerHTML = "";  // 「読み込み中」を消す
+    showLoadError(result, shown);
+  }
   btn.disabled = false;
 }
 

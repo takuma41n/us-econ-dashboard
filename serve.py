@@ -1,329 +1,140 @@
 #!/usr/bin/env python3
-"""FRED経済指標ダッシュボード ミニサーバー。
+"""FRED経済指標ダッシュボード ミニサーバー（手元で見るためのもの）。
 
-静的ページ配信 + FRED APIプロキシ + 1時間キャッシュ。
+index.html を配り、/data.json で「その場で作った data.json」を返す。data.json は
+GitHub Actions と同じ fetch_data.build_bundle() で作るので、公開サイトと同じ経路・
+同じ計算になる（画面は data.json を表示するだけ）。作ったものは cache/data.json に
+保存して1時間使い回す（/data.json?refresh=1 で作り直す）。
 依存は Python 標準ライブラリのみ。
 
 起動:  python3 serve.py
 """
+import datetime
 import json
 import os
-import re
 import threading
-import time
-import urllib.error
 import urllib.parse
-import urllib.request
 import webbrowser
-from http.server import HTTPServer, SimpleHTTPRequestHandler
+from http.server import BaseHTTPRequestHandler, HTTPServer
 
 import fetch_data
-from fetch_data import fetch_auctions, fetch_ff_futures, fetch_nowcast, fetch_usdjpy
-
-# fetch_data の取得は失敗時に待って再試行する（GitHub Actions 向けに最大4回）。
-# ローカルでは画面の表示を長く待たせないよう、再試行は1回だけにする
-fetch_data.DEFAULT_RETRIES = 2
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
-CACHE_DIR = os.path.join(BASE_DIR, "cache")
-CONFIG_PATH = os.path.join(BASE_DIR, "config.json")
+INDEX_PATH = os.path.join(BASE_DIR, "index.html")
+BUNDLE_PATH = os.path.join(BASE_DIR, "cache", "data.json")
 PORT = 8390
 CACHE_TTL = 3600  # 秒
 
-FRED_URL = "https://api.stlouisfed.org/fred/series/observations"
-FRED_SERIES_RELEASE_URL = "https://api.stlouisfed.org/fred/series/release"
-FRED_RELEASE_DATES_URL = "https://api.stlouisfed.org/fred/release/dates"
-
-# 開放プロキシ化を防ぐため、取得できる系列は掲載指標に限定する
-ALLOWED_SERIES = {
-    "PCEPILFE",        # コアPCE
-    "CPILFESL",        # コアCPI
-    "UNRATE",          # 失業率
-    "PAYEMS",          # 非農業部門雇用者数
-    "ICSA",            # 新規失業保険申請
-    "ECIWAG",          # ECI賃金
-    "CES0500000003",   # 平均時給
-    # 予測セクション用
-    "EFFR",            # 実効FF金利
-    "NROU",            # 自然失業率（CBO）
-    "SAHMREALTIME",    # サームルール（リアルタイム公式値）
-    "DGS2",            # 2年債利回り
-    "DGS10",           # 10年債利回り
-    "DFII10",          # 10年実質金利（TIPS）
-    "EXPINF1YR",       # 1年期待インフレ
-    "SP500",           # S&P500
-    "VIXCLS",          # VIX
-    "BAMLH0A0HYM2",    # ハイイールド債OAS
-    "NIKKEI225",       # 日経225
-}
-ALLOWED_UNITS = {"lin", "pc1", "chg"}
+# fetch_data の取得は失敗時に待って再試行する（GitHub Actions 向けに最大4回）。
+# 手元では画面の表示を長く待たせないよう、再試行は1回だけにする（main() で設定）
+LOCAL_RETRIES = 2
 
 
-def load_api_key():
+def read_cached():
     try:
-        with open(CONFIG_PATH, encoding="utf-8") as f:
-            key = json.load(f).get("fred_api_key", "").strip()
-            if key and key != "YOUR_API_KEY_HERE":
-                return key
-    except (OSError, json.JSONDecodeError):
-        pass
-    return os.environ.get("FRED_API_KEY", "").strip() or None
-
-
-def cache_path(series_id, units):
-    return os.path.join(CACHE_DIR, f"{series_id}_{units}.json")
-
-
-def read_cache(series_id, units):
-    try:
-        with open(cache_path(series_id, units), encoding="utf-8") as f:
-            return json.load(f)
+        with open(BUNDLE_PATH, encoding="utf-8") as f:
+            bundle = json.load(f)
+        return bundle if isinstance(bundle, dict) and bundle.get("series") else None
     except (OSError, json.JSONDecodeError):
         return None
 
 
-def write_cache(series_id, units, payload):
-    os.makedirs(CACHE_DIR, exist_ok=True)
-    with open(cache_path(series_id, units), "w", encoding="utf-8") as f:
-        json.dump(payload, f, ensure_ascii=False)
+def write_cached(bundle):
+    os.makedirs(os.path.dirname(BUNDLE_PATH), exist_ok=True)
+    with open(BUNDLE_PATH, "w", encoding="utf-8") as f:
+        json.dump(bundle, f, ensure_ascii=False)
 
 
-def fred_get(url, params):
-    qs = urllib.parse.urlencode(params)
-    req = urllib.request.Request(f"{url}?{qs}",
-                                 headers={"User-Agent": "econ-dashboard/1.0"})
-    with urllib.request.urlopen(req, timeout=30) as resp:
-        return json.loads(resp.read().decode("utf-8"))
+def age_seconds(bundle):
+    """data.json が作られてからの秒数。分からなければ None。"""
+    try:
+        made = datetime.datetime.fromisoformat(bundle["generated_at"])
+        return (datetime.datetime.now(datetime.timezone.utc) - made).total_seconds()
+    except (KeyError, TypeError, ValueError):
+        return None
 
 
-def fetch_fred(api_key, series_id, units, start):
-    params = {
-        "series_id": series_id,
-        "api_key": api_key,
-        "file_type": "json",
-        "units": units,
-        "observation_start": start,
-    }
-    if series_id == "NROU":
-        # CBO推計は将来四半期の予測値も返すため、今日までに限定する
-        params["observation_end"] = time.strftime("%Y-%m-%d")
-    data = fred_get(FRED_URL, params)
-    observations = [
-        {"date": o["date"], "value": float(o["value"])}
-        for o in data.get("observations", [])
-        if o.get("value") not in (".", "", None)
-    ]
-    return {
-        "series_id": series_id,
-        "units": units,
-        "fetched_at": int(time.time()),
-        "observations": observations,
-    }
+def get_bundle(force=False):
+    """/data.json の応答を (HTTPステータス, 中身) で返す。
+
+    - 保存してあるものが1時間以内なら、取得はせずにそれを返す（force なら作り直す）
+    - 作り直すときは、保存してあるものを「前回分」として渡す（取れなかった系列の引き継ぎ用）
+    - APIキーが無い・取得に失敗したときは、保存してあるものがあればそれを返す
+      （画面の「データ更新」の時刻と、18時間を超えたときの警告で古さが分かる）
+    """
+    cached = read_cached()
+    age = age_seconds(cached) if cached else None
+    if cached and not force and age is not None and 0 <= age < CACHE_TTL:
+        # 取得はしないが、計算だけはやり直す（日付が変わったときや、derive.py を直したとき用）
+        return 200, fetch_data.add_derived(cached)
+
+    api_key = fetch_data.load_api_key()
+    if not api_key:
+        if cached:
+            print("APIキーが無いので、保存してある前回のデータを表示します")
+            return 200, fetch_data.add_derived(cached)
+        return 503, {"error": "no_api_key"}
+
+    print("データを取得しています…（1分ほどかかります）")
+    try:
+        bundle = fetch_data.build_bundle(api_key, cached)
+    except SystemExit as e:
+        # build_bundle は、実績カードを作れないときに sys.exit(理由) で止まる
+        detail = e.code if isinstance(e.code, str) else "データを作れませんでした"
+    except Exception as e:  # noqa: BLE001 — 取得元の想定外の応答でサーバーごと落とさない
+        detail = f"想定外のエラー（{fetch_data.describe_error(e)}）"
+    else:
+        write_cached(bundle)
+        print("データを取得しました")
+        return 200, bundle
+
+    print(f"取得に失敗しました: {detail}")
+    if cached:
+        print("保存してある前回のデータを表示します")
+        return 200, fetch_data.add_derived(cached)
+    return 502, {"error": "build_failed", "detail": detail}
 
 
-# release_id → {"fetched_at", "info"} のメモ。Employment Situation を
-# 共有する3系列（UNRATE/PAYEMS/CES0500000003）の重複呼び出しを避ける。
-_release_memo = {}
+class Handler(BaseHTTPRequestHandler):
+    """配るのは index.html と /data.json だけ。
 
-
-def fetch_release_info(api_key, series_id):
-    """系列の公開日(直近)と次回公開予定日を返す。"""
-    rel = fred_get(FRED_SERIES_RELEASE_URL, {
-        "series_id": series_id,
-        "api_key": api_key,
-        "file_type": "json",
-    })["releases"][0]
-    rid = rel["id"]
-    memo = _release_memo.get(rid)
-    if memo and time.time() - memo["fetched_at"] < CACHE_TTL:
-        return memo["info"]
-    data = fred_get(FRED_RELEASE_DATES_URL, {
-        "release_id": rid,
-        "api_key": api_key,
-        "file_type": "json",
-        "include_release_dates_with_no_data": "true",
-        "realtime_end": "9999-12-31",
-        "sort_order": "desc",
-        "limit": 60,
-    })
-    today = time.strftime("%Y-%m-%d")
-    dates = [d["date"] for d in data.get("release_dates", [])]  # 降順
-    info = {
-        "name": rel.get("name", ""),
-        "last_date": next((d for d in dates if d <= today), None),
-        "next_date": min((d for d in dates if d > today), default=None),
-    }
-    _release_memo[rid] = {"fetched_at": time.time(), "info": info}
-    return info
-
-
-class Handler(SimpleHTTPRequestHandler):
-    def __init__(self, *args, **kwargs):
-        super().__init__(*args, directory=BASE_DIR, **kwargs)
+    フォルダの中身をそのまま配ると、APIキーの入った config.json も読めてしまうので、
+    決めたものだけを返す。
+    """
 
     def log_message(self, fmt, *args):
-        pass  # アクセスログは抑制（エラーは send_json 側で表示）
+        pass  # アクセスログは出さない（取得の進み具合とエラーだけを出す）
 
-    def send_json(self, status, payload):
-        body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+    def send_body(self, status, content_type, body):
         self.send_response(status)
-        self.send_header("Content-Type", "application/json; charset=utf-8")
+        self.send_header("Content-Type", content_type)
         self.send_header("Content-Length", str(len(body)))
         self.send_header("Cache-Control", "no-store")
         self.end_headers()
         self.wfile.write(body)
 
+    def send_json(self, status, payload):
+        self.send_body(status, "application/json; charset=utf-8",
+                       json.dumps(payload, ensure_ascii=False).encode("utf-8"))
+
     def do_GET(self):
         parsed = urllib.parse.urlparse(self.path)
-        if parsed.path == "/api/series":
-            self.handle_series(urllib.parse.parse_qs(parsed.query))
-        elif parsed.path == "/api/nowcast":
-            self.handle_nowcast(urllib.parse.parse_qs(parsed.query))
-        elif parsed.path == "/api/usdjpy":
-            self.handle_usdjpy(urllib.parse.parse_qs(parsed.query))
-        elif parsed.path == "/api/fffutures":
-            self.handle_fffutures(urllib.parse.parse_qs(parsed.query))
-        elif parsed.path == "/api/auctions":
-            self.handle_auctions(urllib.parse.parse_qs(parsed.query))
+        if parsed.path in ("/", "/index.html"):
+            with open(INDEX_PATH, "rb") as f:
+                self.send_body(200, "text/html; charset=utf-8", f.read())
         elif parsed.path == "/data.json":
-            # ローカルでは常にライブAPIを使わせる（古い静的JSONの誤読防止）
-            self.send_json(404, {"error": "not_found"})
+            force = (urllib.parse.parse_qs(parsed.query).get("refresh") or ["0"])[0] == "1"
+            self.send_json(*get_bundle(force))
         elif parsed.path == "/favicon.ico":
             self.send_response(204)
             self.end_headers()
         else:
-            super().do_GET()
-
-    def handle_nowcast(self, qs):
-        """クリーブランド連銀ナウキャストのプロキシ（先方はCORS非対応）。"""
-        force = (qs.get("refresh") or ["0"])[0] == "1"
-        cached = read_cache("nowcast", "cle")
-        if cached and not force and time.time() - cached["fetched_at"] < CACHE_TTL:
-            return self.send_json(200, cached)
-        try:
-            nowcast = fetch_nowcast()
-            if nowcast is None:
-                raise ValueError("parse failed")
-            nowcast["fetched_at"] = int(time.time())
-            write_cache("nowcast", "cle", nowcast)
-            return self.send_json(200, nowcast)
-        except Exception:
-            if cached:
-                cached["stale"] = True
-                return self.send_json(200, cached)
-            return self.send_json(502, {"error": "nowcast_unavailable"})
-
-    def handle_usdjpy(self, qs):
-        """ドル円（ECB参照レート）のプロキシ。形はFRED系列と同じ。"""
-        force = (qs.get("refresh") or ["0"])[0] == "1"
-        cached = read_cache("USDJPY", "ecb")
-        if cached and not force and time.time() - cached["fetched_at"] < CACHE_TTL:
-            return self.send_json(200, cached)
-        try:
-            payload = fetch_usdjpy()
-            if payload is None:
-                raise ValueError("no data")
-            payload["fetched_at"] = int(time.time())
-            write_cache("USDJPY", "ecb", payload)
-            return self.send_json(200, payload)
-        except Exception:
-            if cached:
-                cached["stale"] = True
-                return self.send_json(200, cached)
-            return self.send_json(502, {"error": "usdjpy_unavailable"})
-
-    def handle_fffutures(self, qs):
-        """FF金利先物（Yahoo Finance経由）のプロキシ。"""
-        force = (qs.get("refresh") or ["0"])[0] == "1"
-        cached = read_cache("fffutures", "yahoo")
-        if cached and not force and time.time() - cached["fetched_at"] < CACHE_TTL:
-            return self.send_json(200, cached)
-        try:
-            payload = fetch_ff_futures()
-            if payload is None:
-                raise ValueError("too few contracts")
-            payload["fetched_at"] = int(time.time())
-            write_cache("fffutures", "yahoo", payload)
-            return self.send_json(200, payload)
-        except Exception:
-            if cached:
-                cached["stale"] = True
-                return self.send_json(200, cached)
-            return self.send_json(502, {"error": "fffutures_unavailable"})
-
-    def handle_auctions(self, qs):
-        """米国債入札結果（財務省 TreasuryDirect、予備に Fiscal Data）のプロキシ。"""
-        force = (qs.get("refresh") or ["0"])[0] == "1"
-        cached = read_cache("auctions", "treasury")
-        if cached and not force and time.time() - cached["fetched_at"] < CACHE_TTL:
-            return self.send_json(200, cached)
-        try:
-            payload = fetch_auctions()
-            if payload is None:
-                raise ValueError("too few auctions")
-            payload["fetched_at"] = int(time.time())
-            write_cache("auctions", "treasury", payload)
-            return self.send_json(200, payload)
-        except Exception:
-            if cached:
-                cached["stale"] = True
-                return self.send_json(200, cached)
-            return self.send_json(502, {"error": "auctions_unavailable"})
-
-    def handle_series(self, qs):
-        series_id = (qs.get("id") or [""])[0].upper()
-        units = (qs.get("units") or ["lin"])[0]
-        start = (qs.get("start") or ["2000-01-01"])[0]
-        force = (qs.get("refresh") or ["0"])[0] == "1"
-
-        if series_id not in ALLOWED_SERIES:
-            return self.send_json(400, {"error": "unknown_series", "id": series_id})
-        if units not in ALLOWED_UNITS:
-            return self.send_json(400, {"error": "unknown_units"})
-        if not re.fullmatch(r"\d{4}-\d{2}-\d{2}", start):
-            return self.send_json(400, {"error": "bad_start_date"})
-
-        cached = read_cache(series_id, units)
-        if cached and not force and time.time() - cached["fetched_at"] < CACHE_TTL:
-            cached["from_cache"] = True
-            return self.send_json(200, cached)
-
-        api_key = load_api_key()
-        if not api_key:
-            if cached:
-                cached["from_cache"] = True
-                cached["stale"] = True
-                return self.send_json(200, cached)
-            return self.send_json(503, {"error": "no_api_key"})
-
-        try:
-            payload = fetch_fred(api_key, series_id, units, start)
-            try:
-                payload["release"] = fetch_release_info(api_key, series_id)
-            except Exception:
-                pass  # 公開日はおまけ情報。失敗しても観測値は返す
-            write_cache(series_id, units, payload)
-            return self.send_json(200, payload)
-        except urllib.error.HTTPError as e:
-            if e.code == 400:
-                # FREDはAPIキー不正でも400を返す
-                if cached:
-                    cached["from_cache"] = True
-                    cached["stale"] = True
-                    return self.send_json(200, cached)
-                return self.send_json(502, {"error": "fred_rejected",
-                                            "detail": "APIキーが無効か、リクエストが不正です"})
-            return self.send_json(502, {"error": "fred_http_error", "code": e.code})
-        except (urllib.error.URLError, TimeoutError, json.JSONDecodeError) as e:
-            if cached:
-                cached["from_cache"] = True
-                cached["stale"] = True
-                return self.send_json(200, cached)
-            return self.send_json(502, {"error": "network_error", "detail": str(e)})
+            self.send_json(404, {"error": "not_found"})
 
 
 def main():
-    if not load_api_key():
+    fetch_data.DEFAULT_RETRIES = LOCAL_RETRIES
+    if not fetch_data.load_api_key():
         print("=" * 60)
         print("FRED APIキーが見つかりません。")
         print("1. https://fredaccount.stlouisfed.org/apikeys で無料取得")
