@@ -403,6 +403,214 @@ class DailyStatsTest(unittest.TestCase):
         self.assertIsNone(derive.compute_daily(bundle)["DFII10"]["nominal"])
 
 
+class RatesTest(unittest.TestCase):
+    """イールドカーブ・10年債の変化の内訳・タームプレミアム。"""
+
+    def setUp(self):
+        self.bundle = synthetic_bundle.build()
+        self.fs = self.bundle["forecast_series"]
+
+    def label(self, d2, d10):
+        return derive.judge_curve(d2, d10)["label"]
+
+    def test_curve_names(self):
+        # 傾き（10年 − 2年）が広がる = スティープ化、縮む = フラット化。動きの大きい年限が主導
+        self.assertEqual(self.label(+0.10, +0.30), "ベア・スティープ（長期金利が主導して上昇）")
+        self.assertEqual(self.label(-0.30, -0.10), "ブル・スティープ（短期金利が主導して低下）")
+        self.assertEqual(self.label(+0.30, +0.10), "ベア・フラット（短期金利が主導して上昇）")
+        self.assertEqual(self.label(-0.10, -0.30), "ブル・フラット（長期金利が主導して低下）")
+        # 2年と10年が逆向きに動いたとき
+        self.assertEqual(self.label(-0.10, +0.20), "ベア・スティープ（長期金利が主導して上昇）")
+        self.assertEqual(self.label(-0.20, +0.10), "ブル・スティープ（短期金利が主導して低下）")
+        self.assertEqual(self.label(+0.20, -0.10), "ベア・フラット（短期金利が主導して上昇）")
+        self.assertEqual(self.label(+0.10, -0.20), "ブル・フラット（長期金利が主導して低下）")
+
+    def test_curve_parallel_moves(self):
+        self.assertEqual(self.label(+0.20, +0.22), "平行に上昇")
+        self.assertEqual(self.label(-0.20, -0.18), "平行に低下")
+        self.assertEqual(self.label(+0.01, -0.02), "ほぼ変わらず")
+        self.assertEqual(self.label(+0.02, +0.06), "ほぼ変わらず")   # 片方しか動いていない
+
+    def test_curve_boundaries(self):
+        # 傾きの変化がちょうど 0.05pt から「スティープ化／フラット化」
+        self.assertEqual(self.label(+0.10, +0.15), "ベア・スティープ（長期金利が主導して上昇）")
+        self.assertEqual(self.label(+0.10, +0.14), "平行に上昇")
+        self.assertEqual(self.label(+0.15, +0.10), "ベア・フラット（短期金利が主導して上昇）")
+        # 引き算の端数があっても、画面に出る数字（小数2桁）で判定する
+        self.assertEqual(self.label(4.86 - 4.76, 5.08 - 4.93), "ベア・スティープ（長期金利が主導して上昇）")
+        self.assertEqual(self.label(0.05, 0.0500000001), "平行に上昇")
+
+    def test_curve(self):
+        c = derive.compute_curve(self.bundle)
+        self.assertEqual((c["asOf"], c["mAgoDate"]), ("2026-12-04", "2026-11-04"))
+        self.assertEqual([t["id"] for t in c["tenors"]], ["DGS2", "DGS5", "DGS10", "DGS30"])
+        self.assertEqual([t["name"] for t in c["tenors"]], ["2年", "5年", "10年", "30年"])
+        for t in c["tenors"]:
+            obs = {o["date"]: o["value"] for o in self.fs[t["id"]]["observations"]}
+            self.assertEqual(t["value"], obs["2026-12-04"])
+            self.assertAlmostEqual(t["chg1m"], obs["2026-12-04"] - obs["2026-11-04"], places=9)
+        # 2年10年差は T10Y2Y の値と1年レンジ
+        spread = self.fs["T10Y2Y"]["observations"]
+        self.assertEqual(c["spread"]["last"], spread[-1])
+        self.assertEqual(c["spread"]["mAgo"]["date"], "2026-11-04")
+        self.assertAlmostEqual(c["spread"]["chg1m"],
+                               spread[-1]["value"] - c["spread"]["mAgo"]["value"], places=9)
+        self.assertEqual((c["spread"]["lo"], c["spread"]["hi"]),
+                         (min(o["value"] for o in spread), max(o["value"] for o in spread)))
+        # 2年 −0.07、10年 −0.24: 長期金利が大きく下がって傾きが縮んだ
+        self.assertEqual(c["label"], "ブル・フラット（長期金利が主導して低下）")
+        self.assertEqual((c["cls"], c["inverted"], c["stale"]), ("", False, False))
+
+    def test_curve_without_the_spread_series(self):
+        del self.fs["T10Y2Y"]
+        c = derive.compute_curve(self.bundle)
+        d2, d10 = c["tenors"][0], c["tenors"][2]
+        self.assertEqual(c["spread"]["last"],
+                         {"date": "2026-12-04", "value": round(d10["value"] - d2["value"], 4)})
+        self.assertAlmostEqual(c["spread"]["chg1m"], d10["chg1m"] - d2["chg1m"], places=9)
+        self.assertEqual(c["spread"]["mAgo"]["date"], "2026-11-04")
+        self.assertEqual((c["spread"]["lo"], c["spread"]["hi"]), (None, None))
+
+    def test_curve_uses_a_date_all_tenors_have(self):
+        # 30年債だけ1日古い → 全年限がそろっている日の値どうしを比べる
+        self.fs["DGS30"]["observations"].pop()
+        c = derive.compute_curve(self.bundle)
+        self.assertEqual(c["asOf"], "2026-12-03")
+        obs = {o["date"]: o["value"] for o in self.fs["DGS10"]["observations"]}
+        self.assertEqual(c["tenors"][2]["value"], obs["2026-12-03"])
+        self.assertEqual(c["spread"]["last"]["date"], "2026-12-04")   # 2年10年差は新しい日付のまま
+
+    def test_curve_missing_tenor_is_left_out(self):
+        del self.fs["DGS5"]
+        c = derive.compute_curve(self.bundle)
+        self.assertEqual([t["id"] for t in c["tenors"]], ["DGS2", "DGS10", "DGS30"])
+        self.assertTrue(c["label"])
+
+    def test_curve_inverted_and_stale(self):
+        for o in self.fs["T10Y2Y"]["observations"]:
+            o["value"] = round(o["value"] - 0.5, 2)
+        self.fs["DGS5"]["stale"] = True
+        c = derive.compute_curve(self.bundle)
+        self.assertTrue(c["inverted"])
+        self.assertTrue(c["stale"])
+
+    def test_curve_needs_two_and_ten_year_and_a_month_of_history(self):
+        b = synthetic_bundle.build()
+        del b["forecast_series"]["DGS2"]
+        self.assertIsNone(derive.compute_curve(b))
+        b = synthetic_bundle.build()
+        for sid in ("DGS2", "DGS5", "DGS10", "DGS30"):
+            b["forecast_series"][sid]["observations"] = b["forecast_series"][sid]["observations"][-10:]
+        self.assertIsNone(derive.compute_curve(b))
+        self.assertIsNone(derive.compute_curve({}))
+
+    def test_decomp_names(self):
+        def label(d_nominal, d_real):
+            return derive.judge_decomp(d_nominal, d_real)["label"]
+
+        self.assertEqual(label(+0.20, +0.18), "実質金利が主導して上昇")
+        self.assertEqual(label(+0.20, +0.02), "期待インフレが主導して上昇")
+        self.assertEqual(label(+0.20, +0.10), "実質金利と期待インフレがともに上昇")
+        self.assertEqual(label(-0.20, -0.15), "実質金利が主導して低下")
+        self.assertEqual(label(-0.20, -0.10), "実質金利と期待インフレがともに低下")
+        # 実質金利と期待インフレが逆向きのとき
+        self.assertEqual(label(+0.20, +0.30), "実質金利が主導して上昇")
+        self.assertEqual(label(+0.20, -0.10), "期待インフレが主導して上昇")
+        # 境目: 変化 0.10pt から、割合 65% から
+        self.assertEqual(label(+0.09, +0.09), "ほぼ変わらず")
+        self.assertEqual(label(+0.10, +0.10), "実質金利が主導して上昇")
+        self.assertEqual(label(-0.0951, -0.09), "実質金利が主導して低下")   # 表示は −0.10
+        self.assertEqual(label(+0.20, +0.13), "実質金利が主導して上昇")
+        self.assertEqual(label(+0.20, +0.07), "期待インフレが主導して上昇")
+
+    def test_decomp(self):
+        d = derive.compute_decomp(self.bundle)
+        nominal = {o["date"]: o["value"] for o in self.fs["DGS10"]["observations"]}
+        real = {o["date"]: o["value"] for o in self.fs["DFII10"]["observations"]}
+        self.assertEqual(d["now"]["date"], "2026-12-04")
+        self.assertEqual((d["now"]["nominal"], d["now"]["real"]),
+                         (nominal["2026-12-04"], real["2026-12-04"]))
+        self.assertAlmostEqual(d["now"]["bei"], nominal["2026-12-04"] - real["2026-12-04"], places=9)
+        self.assertEqual((d["m1"]["from"]["date"], d["m3"]["from"]["date"]), ("2026-11-04", "2026-09-04"))
+        for key in ("m1", "m3"):
+            p = d[key]
+            # 名目の変化 = 実質の変化 + 期待インフレの変化
+            self.assertAlmostEqual(p["nominal"], p["real"] + p["bei"], places=9)
+            self.assertAlmostEqual(p["nominal"], nominal["2026-12-04"] - nominal[p["from"]["date"]], places=9)
+            self.assertAlmostEqual(p["real"], real["2026-12-04"] - real[p["from"]["date"]], places=9)
+        self.assertEqual((d["label"], d["cls"], d["stale"]), ("期待インフレが主導して低下", "", False))
+
+    def test_decomp_compares_days_that_have_both_yields(self):
+        # 実質金利だけ新しい日がある → 名目もそろっている最後の日を使う
+        self.fs["DGS10"]["observations"].pop()
+        d = derive.compute_decomp(self.bundle)
+        self.assertEqual(d["now"]["date"], "2026-12-03")
+
+    def test_decomp_short_history(self):
+        # 3ヶ月前が無ければ3ヶ月の行だけ欠ける。1ヶ月前も無ければ全体が欠ける
+        self.fs["DGS10"]["observations"] = self.fs["DGS10"]["observations"][-40:]
+        d = derive.compute_decomp(self.bundle)
+        self.assertIsNone(d["m3"])
+        self.assertIsNotNone(d["m1"])
+        self.fs["DGS10"]["observations"] = self.fs["DGS10"]["observations"][-10:]
+        self.assertIsNone(derive.compute_decomp(self.bundle))
+        self.assertIsNone(derive.compute_decomp({}))
+
+    def test_range_position(self):
+        def label(value):
+            return derive.judge_range_position(value, 0.0, 1.0)["label"]
+
+        self.assertEqual(derive.judge_range_position(0.8, 0.0, 1.0), {"label": "1年レンジ上限付近", "cls": ""})
+        self.assertEqual(label(0.79), "1年レンジの中ほど")
+        self.assertEqual(label(0.2), "1年レンジ下限付近")
+        self.assertEqual(label(0.21), "1年レンジの中ほど")
+        self.assertEqual(derive.judge_range_position(0.5, 0.5, 0.5)["label"], "1年レンジの中ほど")
+        # 割り算の端数で境目の外に出ない
+        self.assertEqual(derive.judge_range_position(0.42 + 0.8 * 0.3, 0.42, 0.72)["label"],
+                         "1年レンジ上限付近")
+
+    def test_term_premium(self):
+        t = derive.compute_term_premium(self.bundle)
+        obs = self.fs["THREEFYTP10"]["observations"]
+        by_date = {o["date"]: o["value"] for o in obs}
+        self.assertEqual(t["last"], obs[-1])
+        self.assertEqual(t["last"]["date"], "2026-11-27")
+        self.assertEqual(t["mAgo"]["date"], "2026-10-28")
+        self.assertAlmostEqual(t["chg1m"], obs[-1]["value"] - by_date["2026-10-28"], places=9)
+        self.assertAlmostEqual(t["chg3m"], obs[-1]["value"] - by_date["2026-08-28"], places=9)
+        self.assertEqual((t["label"], t["cls"]), ("1年レンジの中ほど", ""))
+        self.assertEqual((t["lo"], t["hi"]), (min(by_date.values()), max(by_date.values())))
+
+    def test_term_premium_short_history(self):
+        self.fs["THREEFYTP10"]["observations"] = self.fs["THREEFYTP10"]["observations"][-40:]
+        self.assertIsNone(derive.compute_term_premium(self.bundle)["chg3m"])
+        self.fs["THREEFYTP10"]["observations"] = self.fs["THREEFYTP10"]["observations"][-10:]
+        self.assertIsNone(derive.compute_term_premium(self.bundle))
+
+    def test_forward_inflation(self):
+        f = derive.compute_fwd_inflation(self.bundle)
+        obs = self.fs["T5YIFR"]["observations"]
+        self.assertEqual(f["last"], obs[-1])
+        self.assertEqual(f["mAgo"]["date"], "2026-11-04")
+        self.assertAlmostEqual(f["chg1m"], obs[-1]["value"] - f["mAgo"]["value"], places=9)
+        del self.fs["T5YIFR"]
+        self.assertIsNone(derive.compute_fwd_inflation(self.bundle))
+
+    def test_one_broken_part_does_not_stop_the_others(self):
+        self.fs["THREEFYTP10"]["observations"][-1]["value"] = None
+        with mock.patch("builtins.print") as printed:
+            rates = derive.derive(self.bundle, TODAY)["rates"]
+        self.assertIsNone(rates["termPremium"])
+        self.assertIsNotNone(rates["curve"])
+        self.assertIsNotNone(rates["decomp"])
+        self.assertIn("rates.termPremium", printed.call_args[0][0])
+
+    def test_output_is_json(self):
+        rates = derive.derive(self.bundle, TODAY)["rates"]
+        self.assertEqual(sorted(rates), ["curve", "decomp", "fwdInflation", "termPremium"])
+        json.dumps(rates, allow_nan=False)
+
+
 class DeriveTest(unittest.TestCase):
     def test_empty_bundle(self):
         got = derive.derive({}, TODAY)
@@ -411,6 +619,8 @@ class DeriveTest(unittest.TestCase):
         self.assertTrue(all(v is None for v in got["forecast"].values()))
         self.assertIsNone(got["ff_path"])
         self.assertEqual(got["daily"], {"DFII10": None, "BAMLH0A0HYM2": None})
+        self.assertEqual(got["rates"], {"curve": None, "decomp": None, "termPremium": None,
+                                        "fwdInflation": None})
         self.assertEqual(got["auctions"], {"10-Year": None, "30-Year": None})
 
     def test_sections_can_be_null(self):

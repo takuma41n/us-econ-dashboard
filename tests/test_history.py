@@ -61,6 +61,12 @@ class MakeRowTest(HistoryTestCase):
         self.assertEqual(row["series"]["UNRATE"], b["series"]["UNRATE"]["observations"][-1])
         self.assertEqual(row["levels"]["SP500"], b["forecast_series"]["SP500"]["observations"][-1])
         self.assertEqual(row["daily"]["DFII10"]["label"], b["derived"]["daily"]["DFII10"]["label"])
+        # 金利のカード: 値は levels に、判定は rates に入る
+        self.assertEqual(row["levels"]["T10Y2Y"], b["forecast_series"]["T10Y2Y"]["observations"][-1])
+        self.assertEqual(row["levels"]["THREEFYTP10"]["date"], "2026-11-27")
+        self.assertEqual(row["rates"], {"curve": "ブル・フラット（長期金利が主導して低下）",
+                                        "decomp": "期待インフレが主導して低下",
+                                        "termPremium": "1年レンジの中ほど"})
         self.assertEqual(row["auctions"]["10-Year"]["label"], "需要 弱め")
         json.dumps(row, allow_nan=False)
 

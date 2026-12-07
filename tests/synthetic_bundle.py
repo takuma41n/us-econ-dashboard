@@ -86,6 +86,12 @@ def build():
     real = _daily("2025-11-20", daily_end, lambda i: 2.2 + 0.3 * math.sin(i / 55) + 0.001 * i)
     dgs10 = _daily("2026-09-01", daily_end, lambda i: 4.4 + 0.2 * math.sin(i / 17))
     dgs2 = _daily("2026-09-01", daily_end, lambda i: 4.1 + 0.15 * math.sin(i / 13))
+    # 金利のカード用（DGS2・DGS10 は上の式のまま。変えると移行時の照合用の値が変わる）
+    dgs5 = _daily("2026-09-01", daily_end, lambda i: 4.2 + 0.18 * math.sin(i / 15))
+    dgs30 = _daily("2026-09-01", daily_end, lambda i: 4.8 + 0.12 * math.sin(i / 19) + 0.002 * i)
+    spread = [{"date": a["date"], "value": round(a["value"] - b["value"], 2)} for a, b in zip(dgs10, dgs2)]
+    term_premium = _daily("2025-11-20", "2026-11-27", lambda i: 0.5 + 0.2 * math.sin(i / 45) + 0.0006 * i)
+    fwd_inflation = _daily("2026-09-01", daily_end, lambda i: 2.2 + 0.05 * math.sin(i / 11))
     vix = _daily("2026-10-01", daily_end, lambda i: 17 + 3 * math.sin(i / 5))
     effr = _daily("2026-09-01", "2026-12-03", lambda i: 3.9)
 
@@ -113,6 +119,11 @@ def build():
             "NROU": _entry("NROU", _monthly("2025-07", 18, lambda i: 4.3)),
             "DGS2": _entry("DGS2", dgs2),
             "DGS10": _entry("DGS10", dgs10),
+            "DGS5": _entry("DGS5", dgs5),
+            "DGS30": _entry("DGS30", dgs30),
+            "T10Y2Y": _entry("T10Y2Y", spread),
+            "THREEFYTP10": _entry("THREEFYTP10", term_premium),
+            "T5YIFR": _entry("T5YIFR", fwd_inflation),
             "DFII10": _entry("DFII10", real),
             "EXPINF1YR": _entry("EXPINF1YR", _monthly("2026-06", 6, lambda i: 2.7 + 0.05 * i)),
             "SP500": _entry("SP500", sp),
