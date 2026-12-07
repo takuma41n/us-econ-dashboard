@@ -1,10 +1,11 @@
 #!/usr/bin/env python3
 """指標の新値が出たときだけ ntfy.sh にプッシュ通知を送る（GitHub Actions用）。
 
-デプロイ前の公開 data.json（旧）と今回生成した data.json（新）を比較し、
+前回の data.json（旧）と今回生成した data.json（新）を比較し、
 最新観測日が進んだ系列があれば1通にまとめて通知する。
 
 使い方:  NTFY_TOPIC=xxx python3 notify_update.py --new _site/data.json --old prev_data.json
+通知をタップしたときに開く URL は、環境変数 DASHBOARD_URL で差し替えられる。
 
 失敗してもデプロイを壊さないよう、常に exit 0 で終わる。
 """
@@ -15,7 +16,16 @@ import sys
 import urllib.request
 
 NTFY_URL = "https://ntfy.sh"
-DASHBOARD_URL = "https://takuma41n.github.io/us-econ-dashboard/"
+DEFAULT_DASHBOARD_URL = "https://takuma41n.github.io/us-econ-dashboard/"
+
+
+def dashboard_url():
+    """通知をタップしたときに開く URL。
+
+    環境変数 DASHBOARD_URL（ワークフローがリポジトリの変数から渡す）があればそれを使う。
+    配信先を変えるときに、コードを変えずに差し替えられるようにするため。
+    """
+    return os.environ.get("DASHBOARD_URL", "").strip() or DEFAULT_DASHBOARD_URL
 
 # index.html の SERIES 定義と対応（表示名・整形・頻度）
 SERIES_INFO = {
@@ -69,7 +79,7 @@ def send(topic, message):
         "topic": topic,
         "title": "米経済指標 更新",
         "message": message,
-        "click": DASHBOARD_URL,
+        "click": dashboard_url(),
         "tags": ["bar_chart"],
     }).encode("utf-8")
     req = urllib.request.Request(NTFY_URL, data=body,

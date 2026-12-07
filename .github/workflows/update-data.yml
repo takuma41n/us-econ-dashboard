@@ -26,24 +26,59 @@ jobs:
   build-deploy:
     runs-on: ubuntu-latest
     # 通常は2〜3分。取得元が落ちていて再試行が重なっても、ここで打ち切る
-    timeout-minutes: 15
+    timeout-minutes: 20
     environment:
       name: github-pages
       url: ${{ steps.deployment.outputs.page_url }}
+    env:
+      # Cloudflare の Secret が2つとも登録されているときだけ、Cloudflare にもデプロイする
+      CF_ENABLED: ${{ secrets.CLOUDFLARE_API_TOKEN != '' && secrets.CLOUDFLARE_ACCOUNT_ID != '' }}
+      # API トークンを渡して動かすので、版を固定する（上げるときは動作を確かめてから）
+      WRANGLER_VERSION: "4.171.1"
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - name: Run tests
-        # 取得の再試行と、前回分の引き継ぎのテスト（外部には接続しない）
+        # 取得の再試行、前回分の引き継ぎ、通知のテスト（外部には接続しない）
         run: python3 -m unittest discover -s tests -v
 
+      - name: Restore previous data from cache
+        # 前回の実行が最後に保存した data.json。サイトを非公開にすると公開 URL からは
+        # 取れなくなるので、こちらに切り替える。それまでは次のステップで公開中のものと
+        # 突き合わせて、同じものが取れることを確かめる。失敗しても更新は止めない
+        continue-on-error: true
+        uses: actions/cache/restore@v6
+        with:
+          path: prev_cache
+          key: prev-data-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: prev-data-
+
       - name: Save previous data for update detection and fallback
-        # 公開中の data.json を確保（初回404は許容）。通知の差分比較と、
-        # 取得できなかった系列・取得元の前回値引き継ぎ（--prev）に使う
-        run: >-
-          curl -fsS --retry 3 --max-time 30
-          https://takuma41n.github.io/us-econ-dashboard/data.json
-          -o prev_data.json || true
+        # 前回の data.json を確保する（初回は無くてよい）。通知の差分比較と、
+        # 取得できなかった系列・取得元の前回値引き継ぎ（--prev）に使う。
+        # 公開中のものを優先し、取れないときだけキャッシュを使う
+        run: |
+          generated() {
+            # JSON として読めたときだけ生成時刻を返す（読めなければ「なし」）
+            python3 -c 'import json, sys; print(json.load(open(sys.argv[1], encoding="utf-8")).get("generated_at"))' "$1" 2>/dev/null || echo "なし"
+          }
+          curl -fsS --retry 3 --max-time 30 \
+            https://takuma41n.github.io/us-econ-dashboard/data.json -o prev_site.json || true
+          site=$(generated prev_site.json)
+          cache=$(generated prev_cache/data.json)
+          if [ "$site" != "なし" ]; then
+            cp prev_site.json prev_data.json
+            source="公開中の data.json"
+          elif [ "$cache" != "なし" ]; then
+            cp prev_cache/data.json prev_data.json
+            source="キャッシュ"
+          else
+            source="なし"
+          fi
+          echo "前回のデータ: ${source}（生成時刻 — 公開中: ${site} / キャッシュ: ${cache}）"
+          if [ "$cache" != "なし" ] && [ "$cache" != "$site" ]; then
+            echo "::notice::キャッシュの前回データが公開中のものと一致しません（公開中: ${site} / キャッシュ: ${cache}）"
+          fi
 
       - name: Fetch FRED data
         # ステップの時間切れは「失敗」になるので、下の失敗の ping が送られる
@@ -66,10 +101,92 @@ jobs:
         uses: actions/deploy-pages@v4
 
       - name: Notify if indicators updated
-        # 新しい観測値が出た指標があるときだけ ntfy.sh にプッシュ通知
+        # 新しい観測値が出た指標があるときだけ ntfy.sh にプッシュ通知。
+        # 通知をタップしたときに開く URL は、リポジトリの変数 DASHBOARD_URL で差し替えられる
         env:
           NTFY_TOPIC: ${{ secrets.NTFY_TOPIC }}
+          DASHBOARD_URL: ${{ vars.DASHBOARD_URL }}
         run: python3 notify_update.py --new _site/data.json --old prev_data.json
+
+      - name: Stage this data for the next run
+        run: |
+          mkdir -p prev_cache
+          cp _site/data.json prev_cache/data.json
+
+      - name: Save this data to cache for the next run
+        # 通知の後に保存する（通知の前に止まった回の分は、次の回であらためて通知される）
+        continue-on-error: true
+        uses: actions/cache/save@v6
+        with:
+          path: prev_cache
+          key: prev-data-${{ github.run_id }}-${{ github.run_attempt }}
+
+      # ── Cloudflare にもデプロイする（サイトを本人だけが見られるようにする準備） ──
+      # Cloudflare Access で閲覧を制限できるように、配信先を GitHub Pages から
+      # Cloudflare Workers（静的ファイルの配信）に移す。切り替えるまでは両方にデプロイする。
+      # 設定は wrangler.jsonc。Secret（CLOUDFLARE_API_TOKEN / CLOUDFLARE_ACCOUNT_ID）が
+      # 未登録なら何もしない。並行運用の間は、こちらが失敗しても GitHub Pages への反映と
+      # 通知は止めない。
+      - name: Deploy to Cloudflare Workers
+        id: cloudflare
+        if: env.CF_ENABLED == 'true'
+        continue-on-error: true
+        timeout-minutes: 5
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          WRANGLER_SEND_METRICS: "false"
+          REPO_PRIVATE: ${{ github.event.repository.private }}
+        run: |
+          log="$RUNNER_TEMP/wrangler.log"
+          status=0
+          npx --yes "wrangler@${WRANGLER_VERSION}" deploy > "$log" 2>&1 || status=$?
+
+          # リポジトリが公開の間は、この実行ログも誰でも読める。wrangler の出力には配信先の
+          # URL やアカウントの情報が入りうるので、非公開になるまではそのまま表示しない
+          if [ "$REPO_PRIVATE" = "true" ]; then
+            cat "$log"
+          fi
+
+          if [ "$status" -ne 0 ]; then
+            echo "Cloudflare へのデプロイに失敗しました（終了コード ${status}）"
+            if grep -q "workers.dev subdomain" "$log"; then
+              echo "原因: workers.dev のサブドメインがまだありません。Cloudflare のダッシュボードで Workers & Pages を一度開いてください"
+            elif grep -qE "code: (10000|10001|9106|9109|7003)\]|Authentication error|Invalid access token" "$log"; then
+              echo "原因: API トークンかアカウント ID が正しくないか、トークンの権限が足りません"
+            else
+              echo "原因は特定できませんでした。Cloudflare API のエラーコード:"
+              grep -oE "\[code: [0-9]+\]" "$log" | sort -u || true
+            fi
+            exit "$status"
+          fi
+          echo "Cloudflare へのデプロイに成功しました"
+
+          # 閲覧制限（Cloudflare Access）がかかっているかを、ログインせずにアクセスして確かめる。
+          # 制限がかかっていれば、ログイン画面（cloudflareaccess.com）に転送される
+          url=$(grep -oE "https://[A-Za-z0-9.-]+\.workers\.dev" "$log" | head -n 1 || true)
+          if [ -z "$url" ]; then
+            echo "配信先の URL を読み取れなかったので、閲覧制限の確認は省略します"
+            exit 0
+          fi
+          result=$(curl -s -o /dev/null --max-time 20 -A "Mozilla/5.0 (X11; Linux x86_64)" \
+            -w "%{http_code} %{redirect_url}" "$url/data.json" || true)
+          code=${result%% *}
+          case "$result" in
+            "200 "*)
+              echo "::warning::Cloudflare 側のサイトは、まだ誰でも見られる状態です。Cloudflare Access で閲覧を制限してください（手順は README）"
+              ;;
+            "302 "*cloudflareaccess.com*)
+              echo "Cloudflare 側のサイトには閲覧制限がかかっています（ログインしていないとログイン画面に転送される）"
+              ;;
+            *)
+              echo "閲覧制限がかかっているかを確認できませんでした（HTTP ${code}）。初回のデプロイ直後は、数分たってから確認できるようになります"
+              ;;
+          esac
+
+      - name: Warn if the Cloudflare deploy failed
+        if: steps.cloudflare.outcome == 'failure'
+        run: echo "::warning::Cloudflare へのデプロイに失敗しました（GitHub Pages への反映と通知には影響ありません）。原因は「Deploy to Cloudflare Workers」のログを見てください"
 
       # ── 死活監視（healthchecks.io） ──
       # 成功のたびに ping を送る。ping が一定時間来なければ healthchecks.io 側が通知する
