@@ -57,8 +57,10 @@ def build_message(old_bundle, new_bundle):
         nl, ol = latest(new_s), latest(old_s)
         if not nl or not ol or nl["date"] <= ol["date"]:
             continue
+        # approx: 前年同月が欠損していて fetch_data.py が指数水準から補った概算値
+        approx = "・概算" if nl.get("approx") else ""
         lines.append(f"{name}: {fmt_value(fmt, nl['value'])}"
-                     f"（{fmt_date(freq, nl['date'])}、前回 {fmt_value(fmt, ol['value'])}）")
+                     f"（{fmt_date(freq, nl['date'])}{approx}、前回 {fmt_value(fmt, ol['value'])}）")
     return "\n".join(lines)
 
 

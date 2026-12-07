@@ -257,7 +257,8 @@
 <div id="tooltip"></div>
 
 <footer>
-  データ出典: FRED, Federal Reserve Bank of St. Louis ／ 次回発表予想は Federal Reserve Bank of Cleveland, Inflation Nowcasting ／ FF金利先物は CME 30-Day Fed Funds futures（Yahoo Finance経由・遅延データ） ／ 国債入札は U.S. Treasury, Fiscal Data。実績カードをクリックするとFREDの系列ページが開きます。<br>
+  データ出典: FRED, Federal Reserve Bank of St. Louis ／ 次回発表予想は Federal Reserve Bank of Cleveland, Inflation Nowcasting ／ FF金利先物は CME 30-Day Fed Funds futures（Yahoo Finance経由・遅延データ） ／ 国債入札は U.S. Treasury（TreasuryDirect）。実績カードをクリックするとFREDの系列ページが開きます。<br>
+  This product uses the FRED® API but is not endorsed or certified by the Federal Reserve Bank of St. Louis.<br>
   色の意味: <span style="color:var(--good)">緑</span> = インフレ沈静化・雇用改善の方向 / <span style="color:var(--bad)">赤</span> = その逆。賃金指標はインフレ圧力の観点で色付けしています。<br>
   「先読み・政策バイアス」は機械的に計算した参考値です（計算式は同セクションの「内訳と計算方法」参照）。投資助言ではありません。
 </footer>
@@ -324,15 +325,35 @@ function fmtDate(s, iso) {
   if (s.freq === "d") return `${y}/${m}/${d}`;
   return `${y}年${m}月`;
 }
+/* ── 「今日」の日付 ──
+ * URL に ?today=YYYY-MM-DD を付けると上書きできる（特定の日の表示を再現して
+ * 確かめるため）。上書きが無いとき、残り日数の表示には端末の日付を、
+ * 米国の予定（FOMC・入札）が過ぎたかどうかの判定にはUTCの日付を使う
+ * （日本の朝はまだ米国の前日なので、UTCのほうが米国の日付に近い）。
+ */
+const TODAY_OVERRIDE = (() => {
+  const v = new URLSearchParams(location.search).get("today");
+  return v && /^\d{4}-\d{2}-\d{2}$/.test(v) ? v : null;
+})();
+function todayLocalISO() {
+  if (TODAY_OVERRIDE) return TODAY_OVERRIDE;
+  const d = new Date();
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+}
+function todayUTCISO() {
+  return TODAY_OVERRIDE || new Date().toISOString().slice(0, 10);
+}
+/* 日付(YYYY-MM-DD)どうしの日数差 b − a */
+function daysBetween(a, b) {
+  const utc = iso => { const [y, m, d] = iso.split("-").map(Number); return Date.UTC(y, m - 1, d); };
+  return Math.round((utc(b) - utc(a)) / 86400000);
+}
 function fmtReleaseDate(iso) {
   const [y, m, d] = iso.split("-").map(Number);
-  return y === new Date().getFullYear() ? `${m}/${d}` : `${y}/${m}/${d}`;
+  return y === Number(todayLocalISO().slice(0, 4)) ? `${m}/${d}` : `${y}/${m}/${d}`;
 }
 function daysUntil(iso) {
-  const [y, m, d] = iso.split("-").map(Number);
-  const today = new Date();
-  today.setHours(0, 0, 0, 0);
-  return Math.round((new Date(y, m - 1, d) - today) / 86400000);
+  return daysBetween(todayLocalISO(), iso);
 }
 function startDate(s) {
   const d = new Date();
@@ -451,6 +472,8 @@ function renderCard(s, payload) {
 
   let meta = `${fmtDate(s, latest.date)}時点`;
   if (s.note) meta += ` ・ ${s.note}`;
+  // 前年同月の統計が欠損している月は、fetch_data.py が指数水準から補った概算値
+  if (latest.approx) meta += `<span class="chip" title="前年同月の統計が公表されていないため、その前の月を基準に年率換算した概算値">概算</span>`;
   if (payload.stale) meta += `<span class="chip">キャッシュ</span>`;
   card.querySelector(".card-meta").innerHTML = meta;
 
@@ -502,7 +525,7 @@ function renderError(s, err) {
 /* ══ 予測・政策バイアス ══════════════════════════════════
  * 実績カードとは別に、FREDの追加系列・クリーブランド連銀ナウキャスト・
  * FF金利先物（Yahoo Finance経由）から「タカ/ハト」「インフレモメンタム」
- * 「金利パス（国債逆算・FF先物）」「次回発表予想」を導出する。
+ * 「金利パス（FF先物）」「次回発表予想」を導出する。
  * 計算式と前提はページ下部「内訳と計算方法」に明記。
  */
 const FORECAST_SERIES = [
@@ -510,7 +533,6 @@ const FORECAST_SERIES = [
   { id: "CPILFESL",  months: 30 },  // コアCPI指数水準
   { id: "EFFR",      months: 3 },   // 実効FF金利
   { id: "NROU",      months: 18 },  // 自然失業率（CBO）
-  { id: "DGS1",      months: 3 },   // 1年債利回り
   { id: "DGS2",      months: 3 },   // 2年債利回り
   { id: "DGS10",     months: 3 },   // 10年債利回り（実質金利カードの名目分解用）
   { id: "DFII10",    months: 13 },  // 10年実質金利（TIPS。専用カードに1年推移）
@@ -521,6 +543,7 @@ const FORECAST_SERIES = [
   { id: "NIKKEI225",    months: 15 },  // 日経225（125日MA・52週高値・実現ボラ用）
   { id: "CES0500000003", months: 30 }, // 平均時給の水準（賃金モメンタム用）
   { id: "ECIWAG",        months: 42 }, // ECI指数水準・四半期（賃金モメンタム用）
+  { id: "SAHMREALTIME",  months: 18 }, // サームルール（リアルタイム公式値。雇用モメンタム用）
 ];
 
 /* FOMC決定日（会合2日目）。出典: https://www.federalreserve.gov/monetarypolicy/fomccalendars.htm
@@ -539,23 +562,49 @@ function monthsBackISO(n) {
 }
 
 /* ── 導出計算 ── */
-function annualized(levels, back) {
-  // 指数水準の back ヶ月変化を年率換算（%）
-  return (Math.pow(levels[levels.length - 1] / levels[levels.length - 1 - back], 12 / back) - 1) * 100;
+const monthIndex = iso => Number(iso.slice(0, 4)) * 12 + Number(iso.slice(5, 7)) - 1;
+const ANNUALIZE_MAX_GAP = 3;  // 基準月の代用を認める最大のずれ（ヶ月）
+
+/* 指数水準の観測値（{date, value} の昇順）について、最新の月から back ヶ月前までの
+ * 変化を年率換算（%）する。配列の位置ではなく日付で基準月を探すので、途中に
+ * 欠損月があっても期間がずれない。基準月そのものが欠損しているときは、それより前で
+ * 最も近い月を基準にして実際の月数で年率換算し、approx=true（概算）を返す
+ * （fetch_data.py の yoy_from_levels と同じ考え方）。
+ */
+function annualizedAt(obs, back) {
+  if (!obs.length) return null;
+  const last = obs[obs.length - 1];
+  const target = monthIndex(last.date) - back;
+  let base = null;
+  for (const o of obs) {
+    if (monthIndex(o.date) > target) break;
+    base = o;
+  }
+  if (!base || base.value <= 0) return null;
+  const months = monthIndex(last.date) - monthIndex(base.date);
+  if (months > back + ANNUALIZE_MAX_GAP) return null;
+  return { value: (Math.pow(last.value / base.value, 12 / months) - 1) * 100,
+           approx: months !== back };
 }
 
 function computeForecast(fs) {
-  const levels = id => ((fs[id] && fs[id].observations) || []).map(o => o.value);
+  const obsOf = id => (fs[id] && fs[id].observations) || [];
+  const levels = id => obsOf(id).map(o => o.value);
   const lastVal = id => {
-    const obs = (fs[id] && fs[id].observations) || [];
+    const obs = obsOf(id);
     return obs.length ? obs[obs.length - 1].value : null;
   };
-  const momOf = L => L.length >= 13
-    ? { ann3: annualized(L, 3), ann6: annualized(L, 6), yoy: annualized(L, 12) }
-    : null;
+  // 月次の指数水準 → 3ヶ月年率・6ヶ月年率・前年比。approx は概算になった項目
+  const momOf = id => {
+    const obs = obsOf(id);
+    const a3 = annualizedAt(obs, 3), a6 = annualizedAt(obs, 6), a12 = annualizedAt(obs, 12);
+    if (!a3 || !a6 || !a12) return null;
+    return { ann3: a3.value, ann6: a6.value, yoy: a12.value,
+             approx: { ann3: a3.approx, ann6: a6.approx, yoy: a12.approx } };
+  };
 
-  const cpi = momOf(levels("CPILFESL"));
-  const pce = momOf(levels("PCEPILFE"));
+  const cpi = momOf("CPILFESL");
+  const pce = momOf("PCEPILFE");
   const momentum = cpi && pce ? {
     cpi, pce,
     score: ((cpi.ann3 - cpi.yoy) + (pce.ann3 - pce.yoy)) / 2,  // pp
@@ -565,7 +614,7 @@ function computeForecast(fs) {
   const unObs = (lastPayloads.UNRATE || {}).observations || [];
   const unrate = unObs.length ? unObs[unObs.length - 1].value : null;
   const effr = lastVal("EFFR"), nrou = lastVal("NROU");
-  const dgs1 = lastVal("DGS1"), dgs2 = lastVal("DGS2");
+  const dgs2 = lastVal("DGS2");
   const exp1 = lastVal("EXPINF1YR");
   const pi = pce ? pce.yoy : null;  // コアPCE前年比をインフレ率とする
 
@@ -581,14 +630,6 @@ function computeForecast(fs) {
       score: Math.max(-1, Math.min(1, raw)) * 100,
       istar, taylorGap, mkt, expGap, pi, unrate, nrou, effr, exp1,
     };
-  }
-
-  let path = null;
-  if (effr != null && dgs1 != null && dgs2 != null) {
-    // 線形パス仮定: 1年債利回り ≈ 今後1年の政策金利平均 → Δ ≈ 2×(DGS1−EFFR)
-    const delta1y = 2 * (dgs1 - effr) * 100;  // bp
-    path = { effr, dgs1, dgs2, delta1y, moves: Math.round(delta1y / 25),
-             spread2y: (dgs2 - effr) * 100 };
   }
 
   // 株式市場センチメント: モメンタム相場=+100 ↔ 急落恐怖=−100
@@ -660,12 +701,13 @@ function computeForecast(fs) {
   // 賃金モメンタム: 平均時給(月次)とECI(四半期)の「直近年率 − 前年比」の平均
   // （インフレ・モメンタムと同じ2系列構成。ECI欠損時は平均時給のみ）
   let wage = null;
-  const ahe = momOf(levels("CES0500000003"));
-  const eciL = levels("ECIWAG");
+  const ahe = momOf("CES0500000003");
+  // ECIは四半期（観測日は四半期初月）。3ヶ月前比の年率=QoQ年率、12ヶ月前比=前年比
   let eci = null;
-  if (eciL.length >= 5) {
-    eci = { annQ: (Math.pow(eciL[eciL.length - 1] / eciL[eciL.length - 2], 4) - 1) * 100,
-            yoy: (eciL[eciL.length - 1] / eciL[eciL.length - 5] - 1) * 100 };
+  const eciQ = annualizedAt(obsOf("ECIWAG"), 3), eciY = annualizedAt(obsOf("ECIWAG"), 12);
+  if (eciQ && eciY) {
+    eci = { annQ: eciQ.value, yoy: eciY.value,
+            approx: { annQ: eciQ.approx, yoy: eciY.approx } };
   }
   if (ahe) {
     const aheScore = ahe.ann3 - ahe.yoy;
@@ -685,7 +727,15 @@ function computeForecast(fs) {
     const un = unObs.map(o => o.value);
     const ic = icObs.map(o => o.value);
     const p3 = avg(pay.slice(-3)), p12 = avg(pay.slice(-12));
-    const sahm = avg(un.slice(-3)) - Math.min(...un.slice(-12));
+    // サームルールはFREDのリアルタイム公式値（失業率の3ヶ月平均 − その過去12ヶ月の
+    // 最小値）を使う。最新の失業率と同じ月の値がまだ無いときだけ簡易計算で代替する
+    // （簡易計算は「3ヶ月平均 − 単月の12ヶ月最小」で、公式値より大きく出やすい）。
+    const sahmObs = obsOf("SAHMREALTIME");
+    const sahmLast = sahmObs.length ? sahmObs[sahmObs.length - 1] : null;
+    const sahmOfficial = !!sahmLast
+      && sahmLast.date.slice(0, 7) >= unObs[unObs.length - 1].date.slice(0, 7);
+    const sahm = sahmOfficial ? sahmLast.value
+                              : avg(un.slice(-3)) - Math.min(...un.slice(-12));
     const ic4 = avg(ic.slice(-4)), ic26 = avg(ic.slice(-26));
     const icPct = (ic4 / ic26 - 1) * 100;
     const c = {
@@ -694,10 +744,10 @@ function computeForecast(fs) {
       claims: clamp1(-icPct / 10),         // 4週平均が26週平均±10%でフルスケール
     };
     labor = { score: 100 * (0.4 * c.payroll + 0.3 * c.sahm + 0.3 * c.claims),
-              c, p3, p12, sahm, ic4, ic26, icPct };
+              c, p3, p12, sahm, sahmOfficial, ic4, ic26, icPct };
   }
 
-  return { momentum, policy, path, market, nikkei, wage, labor };
+  return { momentum, policy, market, nikkei, wage, labor };
 }
 
 /* ── FF金利先物からの織り込みパス ──
@@ -710,11 +760,14 @@ function addMonths(ym, k) {
   return `${y}-${String(m).padStart(2, "0")}`;
 }
 
+const FOMC_SHOWN = 2;  // 確率を表示する会合の数（次回・その次）
+
 function computeFFPath(ff, fs) {
   if (!ff || !(ff.contracts || []).length) return null;
   const effrObs = ((fs.EFFR || {}).observations) || [];
-  const effr = effrObs.length ? effrObs[effrObs.length - 1].value : null;
-  if (effr == null) return null;
+  const effrLast = effrObs.length ? effrObs[effrObs.length - 1] : null;
+  if (!effrLast) return null;
+  const effr = effrLast.value;
 
   const cs = [...ff.contracts].sort((a, b) => (a.month < b.month ? -1 : 1));
   const byMonth = {};
@@ -722,41 +775,58 @@ function computeFFPath(ff, fs) {
   const delta12m = (cs[cs.length - 1].implied - effr) * 100;  // bp
   const points = cs.map(c => ({ date: c.month + "-01", value: c.implied }));
 
-  // 次回FOMCの変更確率: r_post = 会合後最初の「会合なし月」の含意金利
+  // 会合ごとの変更確率。会合前の金利 rStart から会合後の金利 rEnd を1会合ずつ解き、
+  // rEnd を次の会合の rStart に引き継ぐ（連鎖）。以前は「会合後最初の会合なし月」の
+  // 限月だけを見ていたため、12月→1月のように会合のある月が続くと、次の会合の
+  // 分まで1回の会合の変更幅として数えていた。
   const hasMeeting = ym => FOMC_DECISIONS.some(d => d.startsWith(ym));
-  const today = new Date().toISOString().slice(0, 10);
-  const dec = FOMC_DECISIONS.find(d => d >= today) || null;
-  let next = null;
-  if (dec) {
-    const meetingMonth = dec.slice(0, 7);
-    let free = null;
-    for (let k = 1; k <= 2; k++) {
-      const ym = addMonths(meetingMonth, k);
-      if (!hasMeeting(ym)) { free = ym; break; }
-    }
-    let rPost = null;
-    if (free && byMonth[free]) {
-      rPost = byMonth[free].implied;
-    } else if (byMonth[meetingMonth]) {
-      // フォールバック: 会合月の限月（月平均）から日数按分で解く。
-      // implied(M) = (d×r_pre + (N−d)×r_post)/N。月末会合は分母が小さく
-      // ノイズを増幅するため放棄する。
+  const solveEnd = (dec, rStart) => {
+    const ym = dec.slice(0, 7), nextYm = addMonths(ym, 1);
+    // 翌月に会合が無ければ、翌月の限月がそのまま会合後の水準（最も素直）
+    if (!hasMeeting(nextYm) && byMonth[nextYm]) return byMonth[nextYm].implied;
+    // 翌月にも会合があるときは、会合月の限月（月平均）から日数按分で解く。
+    // 新しい金利は決定日の翌日から効くので implied(M) = (d×rStart + (N−d)×rEnd)/N。
+    // 月末の会合は分母 N−d が小さくノイズを増幅するため算出しない。
+    if (byMonth[ym]) {
       const d = Number(dec.slice(8, 10));
       const N = new Date(Number(dec.slice(0, 4)), Number(dec.slice(5, 7)), 0).getDate();
-      if (N - d >= 5)
-        rPost = (N * byMonth[meetingMonth].implied - d * effr) / (N - d);
+      if (N - d >= 5) return (N * byMonth[ym].implied - d * rStart) / (N - d);
     }
-    if (rPost != null) {
-      const n = (rPost - effr) / 0.25;
-      const k = Math.floor(n + 1e-9);
-      const frac = n - k;
-      const scenarios = [{ moves: k, prob: 1 - frac }, { moves: k + 1, prob: frac }]
-        .filter(s => s.prob >= 0.005);
-      next = { date: dec, rPost, diffBp: (rPost - effr) * 100, scenarios };
+    return null;
+  };
+
+  const today = todayUTCISO();
+  let rate = effr;
+  // 会合は済んだがFF金利の実績にまだ反映されていない場合（新しい金利が効くのは
+  // 決定日の翌日、その実績が公表されるのはさらに翌営業日）は、その会合の分を
+  // 先に解いて出発点を進めておく。
+  for (const dec of FOMC_DECISIONS) {
+    if (dec >= effrLast.date && dec < today) {
+      const rEnd = solveEnd(dec, rate);
+      if (rEnd != null) rate = rEnd;
     }
   }
+  const meetings = [];
+  let chainOk = true;
+  for (const dec of FOMC_DECISIONS.filter(d => d >= today).slice(0, FOMC_SHOWN)) {
+    const rEnd = chainOk ? solveEnd(dec, rate) : null;
+    if (rEnd == null) {
+      // 1つ解けないと会合前の水準が分からないので、以降の会合も算出しない
+      chainOk = false;
+      meetings.push({ date: dec, scenarios: null });
+      continue;
+    }
+    // 変更幅を25bp刻みの隣り合う2シナリオに配分（例: +17bp → 据え置き32% / +25bp 68%）
+    const n = (rEnd - rate) / 0.25;
+    const k = Math.floor(n + 1e-9);
+    const frac = n - k;
+    const scenarios = [{ moves: k, prob: 1 - frac }, { moves: k + 1, prob: frac }]
+      .filter(s => s.prob >= 0.005);
+    meetings.push({ date: dec, rStart: rate, rEnd, diffBp: (rEnd - rate) * 100, scenarios });
+    rate = rEnd;
+  }
   return { asOf: ff.as_of, stale: !!ff.stale, contracts: cs, points,
-           effr, delta12m, moves: delta12m / 25, next };
+           effr, delta12m, moves: delta12m / 25, meetings };
 }
 
 /* ── 半円ゲージ（SVG） ──
@@ -804,7 +874,6 @@ const FX_CARDS = [
   ["fx-wage",     "賃金モメンタム",                 "直近年率 − 前年比", true],
   ["fx-market",   "米国株センチメント（S&P500）",   "モメンタム ↔ 急落恐怖", true],
   ["fx-nikkei",   "日経225センチメント",            "モメンタム ↔ 急落恐怖", true],
-  ["fx-path",     "市場が織り込む金利パス",         "国債利回り逆算", false],
   ["fx-ffpath",   "FF金利先物の織り込みパス",       "CME FF先物", false],
   ["fx-nc-cpi",   "次回コアCPI予想",                "CLEVELAND FED", false],
   ["fx-nc-pce",   "次回コアPCE予想",                "CLEVELAND FED", false],
@@ -942,32 +1011,24 @@ function renderSentimentCard(id, mk, meta) {
     <div class="card-meta">${meta}</div>`);
 }
 
-function renderPathCard(p) {
-  if (!p) return fxError("fx-path");
-  const dir = p.delta1y > 12.5 ? "利上げ" : p.delta1y < -12.5 ? "利下げ" : "据え置き";
-  const moves = Math.abs(p.moves);
-  fxCardBody("fx-path", `
-    <div class="card-value-row">
-      <span class="card-value">${pp(p.delta1y, 0)}</span><span class="card-unit">bp</span>
-    </div>
-    <div class="card-meta">今後1年の政策金利変化の織り込み（概算）</div>
-    <div class="card-delta"><span class="dir">${dir}${moves ? ` 25bp×約${moves}回分` : ""}</span></div>
-    <div class="card-sub">FF金利 ${p.effr.toFixed(2)}% ・ 1年債 ${p.dgs1.toFixed(2)}% ・ 2年債 ${p.dgs2.toFixed(2)}%</div>`);
-}
-
 /* drawSpark 用の擬似シリーズ設定（月次・%表示・小数2桁） */
 const FF_SPARK = { freq: "m", fmt: "pct", dec: 2 };
+
+/* FOMCの変更シナリオの表記（moves は25bp単位。+1=25bp利上げ） */
+const ffScenLabel = m => m === 0 ? "据え置き"
+    : `${m > 0 ? "+" : "−"}${Math.abs(m) * 25}bp${m > 0 ? "利上げ" : "利下げ"}`;
+const ffScenText = mt => mt.scenarios
+    ? mt.scenarios.map(s => `${ffScenLabel(s.moves)} ${Math.round(s.prob * 100)}%`).join(" / ")
+    : "算出不可";
 
 function renderFFPathCard(f) {
   if (!f) return fxError("fx-ffpath");
   const dir = f.delta12m > 12.5 ? "利上げ" : f.delta12m < -12.5 ? "利下げ" : "据え置き";
   const moves = Math.abs(Math.round(f.moves));
-  const scenLabel = m => m === 0 ? "据え置き"
-      : `${m > 0 ? "+" : "−"}${Math.abs(m) * 25}bp${m > 0 ? "利上げ" : "利下げ"}`;
-  const nextLine = f.next
-    ? `次回FOMC ${fmtReleaseDate(f.next.date)}: `
-      + f.next.scenarios.map(s => `${scenLabel(s.moves)} ${Math.round(s.prob * 100)}%`).join(" / ")
-    : "次回FOMC日程が未登録です";
+  const meetingLines = f.meetings.length
+    ? f.meetings.map((mt, i) =>
+        `<div class="card-sub">${i === 0 ? "次回FOMC" : "その次"} ${fmtReleaseDate(mt.date)}: ${ffScenText(mt)}</div>`).join("")
+    : `<div class="card-sub">次回FOMC日程が未登録です</div>`;
   fxCardBody("fx-ffpath", `
     <div class="card-value-row">
       <span class="card-value">${pp(f.delta12m, 0)}</span><span class="card-unit">bp</span>
@@ -975,7 +1036,7 @@ function renderFFPathCard(f) {
     <div class="card-meta">今後12ヶ月の政策金利変化の織り込み（FF先物の含意金利）</div>
     <svg class="spark" preserveAspectRatio="none"></svg>
     <div class="card-delta"><span class="dir">${dir}${moves ? ` 25bp×約${moves}回分` : ""}</span></div>
-    <div class="card-sub">${nextLine}</div>
+    ${meetingLines}
     <div class="card-release">先物価格 ${fmtReleaseDate(f.asOf)}時点${f.stale ? "（キャッシュ）" : ""} ・ FF金利 ${f.effr.toFixed(2)}%</div>`);
   drawSpark(document.querySelector("#fx-ffpath .spark"), FF_SPARK, f.points);
 }
@@ -1063,14 +1124,19 @@ function renderBreakdown(fx, nc, ffp) {
       </tbody>
     </table>`;
   }
+  // 基準月が欠損していて概算になった値には ※ を付け、表の下に注記を出す
+  const mark = a => (a ? "※" : "");
+  const anyApprox = x => !!x && !!x.approx && Object.values(x.approx).some(Boolean);
+  const approxNote = `
+    <div class="bd-note">※ 基準にする月の統計が公表されていないため、その前の月を基準にして実際の月数で年率換算した概算値。</div>`;
   if (m) {
-    const row = (name, x) => `<tr><td>${name}</td><td>${x.ann3.toFixed(2)}%</td><td>${x.ann6.toFixed(2)}%</td><td>${x.yoy.toFixed(2)}%</td><td>${pp(x.ann3 - x.yoy)}pp</td></tr>`;
+    const row = (name, x) => `<tr><td>${name}</td><td>${x.ann3.toFixed(2)}%${mark(x.approx.ann3)}</td><td>${x.ann6.toFixed(2)}%${mark(x.approx.ann6)}</td><td>${x.yoy.toFixed(2)}%${mark(x.approx.yoy)}</td><td>${pp(x.ann3 - x.yoy)}pp</td></tr>`;
     html += `
     <h3>インフレ・モメンタムの内訳</h3>
     <table class="bd-table">
       <thead><tr><th>指標</th><th>3ヶ月年率</th><th>6ヶ月年率</th><th>前年比</th><th>3m − 前年比</th></tr></thead>
       <tbody>${row("コアCPI", m.cpi)}${row("コアPCE", m.pce)}</tbody>
-    </table>`;
+    </table>${anyApprox(m.cpi) || anyApprox(m.pce) ? approxNote : ""}`;
   }
   const mrow = (name, val, comp, w) =>
     `<tr><td>${name}</td><td>${val}</td><td>${w}%</td><td>${pp(comp * w, 0)}</td></tr>`;
@@ -1083,7 +1149,8 @@ function renderBreakdown(fx, nc, ffp) {
       <tbody>
         ${mrow(`雇用者数の増勢（3ヶ月平均 ${(lb.p3 / 10).toFixed(1)}万人 − 12ヶ月平均 ${(lb.p12 / 10).toFixed(1)}万人）`,
                `${pp((lb.p3 - lb.p12) / 10, 1)}万人`, lb.c.payroll, 40)}
-        ${mrow("サームルール・ギャップ（失業率3ヶ月平均 − 12ヶ月最小）",
+        ${mrow(lb.sahmOfficial ? "サームルール（リアルタイム公式値）"
+                               : "サームルール（簡易計算: 失業率3ヶ月平均 − 12ヶ月最小。公式値を取得できないため）",
                `${pp(lb.sahm)}pp`, lb.c.sahm, 30)}
         ${mrow(`失業保険申請トレンド（4週平均 ${(lb.ic4 / 1e4).toFixed(1)}万件 vs 26週平均 ${(lb.ic26 / 1e4).toFixed(1)}万件）`,
                `${pp(lb.icPct, 1)}%`, lb.c.claims, 30)}
@@ -1093,19 +1160,19 @@ function renderBreakdown(fx, nc, ffp) {
   }
   const wg = fx.wage;
   if (wg) {
-    const wrow = (name, ann, yoy) =>
-      `<tr><td>${name}</td><td>${ann.toFixed(2)}%</td><td>${yoy.toFixed(2)}%</td><td>${pp(ann - yoy)}pp</td></tr>`;
+    const wrow = (name, ann, yoy, annApprox, yoyApprox) =>
+      `<tr><td>${name}</td><td>${ann.toFixed(2)}%${mark(annApprox)}</td><td>${yoy.toFixed(2)}%${mark(yoyApprox)}</td><td>${pp(ann - yoy)}pp</td></tr>`;
     html += `
     <h3>賃金モメンタムの内訳</h3>
     <table class="bd-table">
       <thead><tr><th>指標</th><th>直近年率</th><th>前年比</th><th>差</th></tr></thead>
       <tbody>
-        ${wrow("平均時給（3ヶ月年率）", wg.ahe.ann3, wg.ahe.yoy)}
-        ${wg.eci ? wrow("ECI賃金（QoQ年率・四半期）", wg.eci.annQ, wg.eci.yoy)
+        ${wrow("平均時給（3ヶ月年率）", wg.ahe.ann3, wg.ahe.yoy, wg.ahe.approx.ann3, wg.ahe.approx.yoy)}
+        ${wg.eci ? wrow("ECI賃金（QoQ年率・四半期）", wg.eci.annQ, wg.eci.yoy, wg.eci.approx.annQ, wg.eci.approx.yoy)
                  : `<tr><td>ECI賃金</td><td colspan="3">取得不可（平均時給のみで算出）</td></tr>`}
         <tr><td>スコア（平均）</td><td></td><td></td><td><strong>${pp(wg.score)}pp</strong></td></tr>
       </tbody>
-    </table>`;
+    </table>${wg.ahe.approx.ann3 || wg.ahe.approx.yoy || anyApprox(wg.eci) ? approxNote : ""}`;
   }
   const mk = fx.market;
   if (mk) {
@@ -1145,6 +1212,18 @@ function renderBreakdown(fx, nc, ffp) {
   }
   if (ffp) {
     const mLabel = ym => { const [y, mo] = ym.split("-").map(Number); return `${y}年${mo}月`; };
+    if (ffp.meetings.length) {
+      html += `
+    <h3>FOMCの織り込み（会合ごと）</h3>
+    <table class="bd-table">
+      <thead><tr><th>会合（決定日）</th><th>会合前の金利</th><th>会合後の金利</th><th>差</th><th>配分</th></tr></thead>
+      <tbody>${ffp.meetings.map(mt => mt.scenarios
+        ? `<tr><td>${fmtReleaseDate(mt.date)}</td><td>${mt.rStart.toFixed(3)}%</td><td>${mt.rEnd.toFixed(3)}%</td>
+               <td>${pp(mt.diffBp, 1)}bp</td><td>${ffScenText(mt)}</td></tr>`
+        : `<tr><td>${fmtReleaseDate(mt.date)}</td><td colspan="4">算出不可（必要な限月が無いか、月末の会合で誤差が大きい）</td></tr>`).join("")}
+      </tbody>
+    </table>`;
+    }
     html += `
     <h3>FF金利先物の織り込みパス（限月別）</h3>
     <table class="bd-table">
@@ -1159,17 +1238,23 @@ function renderBreakdown(fx, nc, ffp) {
   <div class="bd-note">
     計算方法: テイラールールは i* = π + r* + 0.5(π−2) + (u*−u)。π=コアPCE前年比、
     r*=0.5%（固定の仮定）、u*=CBO自然失業率（NROU）、u=失業率。
-    金利パスは「1年債利回り ≈ 今後1年の政策金利の平均」という線形パス近似で
-    Δ ≈ 2×(1年債 − FF金利)。タームプレミアムを含む概算であり、FF金利先物ほど正確ではない。
-    FF先物価格そのものからの織り込みは「FF金利先物の織り込みパス」カードに表示
-    （ZQ先物は当該月のEFFR日次平均で決済されるため含意金利=100−価格。次回会合の確率は
-    現在のFF金利と会合後最初の会合なし月の含意金利の差を25bp刻みの2シナリオに配分）。
+    3ヶ月年率・6ヶ月年率・前年比は、指数水準を日付で突き合わせて計算する
+    （統計が公表されなかった月があっても期間がずれない）。
+    金利の織り込みは「FF金利先物の織り込みパス」カードに表示
+    （ZQ先物は当該月のEFFR日次平均で決済されるため含意金利=100−価格）。
+    会合ごとの確率は、会合前の金利から会合後の金利を1会合ずつ解いて求める。
+    会合後の金利は、翌月に会合が無ければ翌月限月の含意金利、翌月にも会合があれば
+    会合月の限月から日数按分で逆算する（新しい金利は決定日の翌日から効くとして
+    含意金利 = (決定日までの日数×会合前 + 残りの日数×会合後) ÷ 月の日数）。
+    会合前後の差を25bp刻みの隣り合う2シナリオに配分し、会合後の金利を次の会合の出発点にする。
     先物価格はCME 30日FF先物のYahoo Finance遅延データで、本家CME FedWatch
     （OIS・全会合ツリー計算）とは前提が異なるため数値がずれることがある。
     FOMC日程は2027年分まで静的登録（毎年更新が必要）。
     雇用モメンタムは各成分を固定アンカーで±1に正規化した加重平均
-    （増勢±10万人、サームルール・ギャップ0〜0.5pp — 0.5pp到達は歴史的な景気後退シグナル —、
+    （増勢±10万人、サームルール0〜0.5pp — 0.5pp到達は歴史的な景気後退シグナル —、
     失業保険申請の4週平均は26週平均比±10%でフルスケール）。+100=雇用堅調、−100=急悪化。
+    サームルールはFREDのリアルタイム公式値（SAHMREALTIME: 失業率の3ヶ月平均 −
+    その過去12ヶ月の最小値）。最新の失業率と同じ月の公式値が無いときだけ簡易計算で代替する。
     賃金モメンタムは平均時給（月次・3ヶ月年率）とECI賃金（四半期・QoQ年率）の
     「直近年率 − 前年比」の平均。ECI取得不可時は平均時給のみ。
     次回発表予想の出典: ${nc && nc.source ? nc.source : "Federal Reserve Bank of Cleveland, Inflation Nowcasting"}。
@@ -1184,10 +1269,14 @@ function renderBreakdown(fx, nc, ffp) {
 }
 
 /* ══ 米国債入札（長期金利の需給） ═══════════════════════════
- * 財務省 Fiscal Data の入札結果（10年債・30年債、名目、リオープン含む）。
+ * 米財務省（TreasuryDirect）の入札結果（10年債・30年債、名目、リオープン含む）。
  * 需要の強弱は直近入札の「応札倍率」と「ディーラー落札比率（最終投資家が
  * 付かなかった分の受け皿）」を、同じ年限の過去6回平均と比べて判定する。
  */
+/* 10年債・30年債は毎月入札がある。最新の結果がこの日数以上前なら、取得元が
+ * 止まっていると見て「データ古い」と表示し、需要判定の色を消す
+ * （fetch_data.py の AUCTION_STALE_DAYS と対応）。 */
+const AUCTION_STALE_DAYS = 45;
 const AUCTION_CARDS = [
   ["au-10y", "10-Year", "10年債入札"],
   ["au-30y", "30-Year", "30年債入札"],
@@ -1259,10 +1348,12 @@ function computeAuction(t) {
     b2c: clamp1((last.bid_to_cover - avgB2c) / 0.2),     // 平均比±0.2倍でフルスケール
     dealer: clamp1((avgDealer - last.dealer_pct) / 5),  // 平均比−5pt=+1（受け皿依存が少ない）
   };
-  const today = new Date().toISOString().slice(0, 10);
+  const today = todayUTCISO();
   const next = ((t && t.upcoming) || []).find(u => u.date >= today) || null;
+  const latestDate = t.latest_date || last.date;
   return { past, last, prev, n: base.length, avgB2c, avgDealer,
-           avgIndirect: avg("indirect_pct"), c, score: 0.5 * c.b2c + 0.5 * c.dealer, next };
+           avgIndirect: avg("indirect_pct"), c, score: 0.5 * c.b2c + 0.5 * c.dealer, next,
+           latestDate, outdated: daysBetween(latestDate, today) >= AUCTION_STALE_DAYS };
 }
 
 const fmtOku = bn => `${Math.round(bn * 10).toLocaleString()}億ドル`;
@@ -1281,18 +1372,22 @@ function renderAuctionCard(id, a, au) {
     : `<span class="dir ${diff > 0 ? "bad" : "good"}">${diff > 0 ? "▲" : "▼"} ${Math.abs(diff).toFixed(3)}pt</span>`;
   let nextLine = "次回 未発表";
   if (a.next) {
+    // 入札は米国時間。日本の日付が先に進んでいる間（負の値）は「本日」とする
     const days = daysUntil(a.next.date);
-    nextLine = `次回 ${fmtReleaseDate(a.next.date)}（${days === 0 ? "本日" : `あと${days}日`}）`
+    nextLine = `次回 ${fmtReleaseDate(a.next.date)}（${days <= 0 ? "本日" : `あと${days}日`}）`
              + (a.next.amount_bn ? `・${fmtOku(a.next.amount_bn)}` : "");
   }
+  const staleChip = a.outdated
+    ? `<span class="chip" title="最新の入札結果が${AUCTION_STALE_DAYS}日以上前です。取得元の更新が止まっている可能性があります">データ古い（最新 ${fmtReleaseDate(a.latestDate)}）</span>`
+    : "";
   fxCardBody(id, `
     <div class="card-value-row">
       <span class="card-value">${last.high_yield.toFixed(3)}</span><span class="card-unit">%</span>
     </div>
-    <div class="card-meta">落札利回り ・ ${fmtReleaseDate(last.date)}入札（${auKind(last)}）${last.amount_bn ? "・" + fmtOku(last.amount_bn) : ""}</div>
+    <div class="card-meta">落札利回り ・ ${fmtReleaseDate(last.date)}入札（${auKind(last)}）${last.amount_bn ? "・" + fmtOku(last.amount_bn) : ""}${staleChip}</div>
     <div class="card-delta">${delta}　前回 ${prev.high_yield.toFixed(3)}%（${fmtReleaseDate(prev.date)}）</div>
     <svg class="spark" preserveAspectRatio="none"></svg>
-    <div class="gauge-zone left"><span class="dot ${cls}"></span>${label}</div>
+    <div class="gauge-zone left"><span class="dot ${a.outdated ? "" : cls}"></span>${label}</div>
     <div class="card-sub">応札倍率 ${last.bid_to_cover.toFixed(2)}倍（過去${a.n}回平均 ${a.avgB2c.toFixed(2)}）</div>
     <div class="card-sub">ディーラー ${last.dealer_pct.toFixed(0)}%（平均 ${a.avgDealer.toFixed(0)}%）・ 間接 ${last.indirect_pct.toFixed(0)}%</div>
     <div class="card-release">${nextLine}${au && au.stale ? " ・ キャッシュ" : ""}</div>`);
@@ -1333,8 +1428,10 @@ function renderAuctionBreakdown(computed, au) {
     需要判定 = 応札倍率の過去${AUCTION_AVG_N}回平均との差（±0.2倍でフルスケール）50% +
     ディーラー比率の過去${AUCTION_AVG_N}回平均との差（−5ptで強い側フルスケール）50%。
     +0.3以上=強め、−0.3以下=弱め。
+    最新の入札結果が${AUCTION_STALE_DAYS}日以上前のときは「データ古い」と表示し、判定の色を付けない
+    （10年債・30年債は毎月入札があるので、それより古ければ取得元の更新が止まっている）。
     市場が注目する「テール」（落札利回り − 入札直前の市場利回り）は直前利回りの無料データが無いため未掲載。
-    出典: ${au && au.source ? au.source : "U.S. Treasury, Fiscal Data"}${au && au.as_of ? `（${fmtReleaseDate(au.as_of)}取得${au.stale ? "・キャッシュ" : ""}）` : ""}。
+    出典: ${au && au.source ? au.source : "U.S. Treasury"}${au && au.as_of ? `（${fmtReleaseDate(au.as_of)}取得${au.stale ? "・キャッシュ" : ""}）` : ""}。
   </div>
   <div class="bd-note">
     ハイイールド債スプレッド: 信用力の低い企業の社債（ハイイールド債）の利回りが同年限の米国債をどれだけ上回るか（ICE BofA US High Yield Index のOAS、FRED経由・約1営業日遅れ）。
@@ -1480,7 +1577,6 @@ async function loadForecast(bundle, force) {
   renderSentimentCard("fx-nikkei", fx.nikkei,
     "日経225トレンド 50% + ボラ 30%（実現+米VIX） + " +
     (fx.nikkei && fx.nikkei.fxFallback ? "信用スプレッド 20%（円データ代替）" : "円レート 20%"));
-  renderPathCard(fx.path);
   renderFFPathCard(ffp);
   renderNowcastCard("fx-nc-cpi", nc, "cpi_core", "cpi", "CPI", fx.momentum, "CPILFESL");
   renderNowcastCard("fx-nc-pce", nc, "pce_core", "pce", "PCE", fx.momentum, "PCEPILFE");
