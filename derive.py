@@ -265,7 +265,8 @@ def compute_forecast(bundle):
 
     un_obs = _obs(series.get("UNRATE"))
     unrate = un_obs[-1]["value"] if un_obs else None
-    effr, nrou = _last(fs.get("EFFR")), _last(fs.get("NROU"))
+    rate = policy_rate(fs)   # FF金利の実績。金利が変わった直後は、決定済みの変更幅を足した水準
+    effr, nrou = rate["value"] if rate else None, _last(fs.get("NROU"))
     dgs2, exp1 = _last(fs.get("DGS2")), _last(fs.get("EXPINF1YR"))
     pi = pce["yoy"] if pce else None  # コアPCE前年比をインフレ率とする
 
@@ -280,7 +281,7 @@ def compute_forecast(bundle):
         score = _clamp1(raw) * 100
         policy = {"score": score, "istar": istar, "taylorGap": taylor_gap, "mkt": mkt,
                   "expGap": exp_gap, "pi": pi, "unrate": unrate, "nrou": nrou,
-                  "effr": effr, "exp1": exp1, **judge_policy(score)}
+                  "effr": effr, "effrAdj": rate["adj"], "exp1": exp1, **judge_policy(score)}
 
     # 株式市場センチメント: モメンタム相場=+100 ↔ 急落恐怖=−100
     # CNN Fear & Greed と同系の成分をFREDデータで自前計算（アンカーは歴史的水準の固定値）
@@ -392,6 +393,38 @@ def compute_forecast(bundle):
             "nikkei": nikkei, "wage": wage, "labor": labor}
 
 
+# ── 政策金利の今の水準 ────────────────────────────────────
+
+def policy_rate(fs):
+    """政策金利の今の水準。FF金利の実績（EFFR）に、実績にまだ出ていない誘導目標の変更を足す。
+
+    FF金利の実績は1営業日遅れて公表される。FOMC が金利を変えた直後の1〜2日は実績が古い水準の
+    ままなので、誘導目標の中心（上限 DFEDTARU と下限 DFEDTARL の平均。当日分まで入る）が、
+    実績の最終日より後に動いていれば、その幅を足す。
+    誘導目標が動いていないときは何も足さない（据え置きなのか、誘導目標のデータがまだ更新されて
+    いないだけなのかを、データからは区別できないため）。
+
+    返り値: {"value": 補正後の水準, "observed": 実績, "date": 実績の日付,
+             "adj": 足した幅（%pt。足していなければ 0.0）, "targetDate": 補正に使った誘導目標の日付}
+    FF金利の実績が無ければ None。
+    """
+    effr_obs = _obs(fs.get("EFFR"))
+    if not effr_obs:
+        return None
+    last = effr_obs[-1]
+    out = {"value": last["value"], "observed": last["value"], "date": last["date"],
+           "adj": 0.0, "targetDate": None}
+    lower = {o["date"]: o["value"] for o in _obs(fs.get("DFEDTARL"))}
+    mids = [{"date": o["date"], "value": (o["value"] + lower[o["date"]]) / 2}
+            for o in _obs(fs.get("DFEDTARU")) if o["date"] in lower]
+    base = _on_or_before(mids, last["date"])
+    if base and mids[-1]["date"] > last["date"]:
+        adj = round(mids[-1]["value"] - base["value"], 4)
+        if adj:
+            out.update(value=last["value"] + adj, adj=adj, targetDate=mids[-1]["date"])
+    return out
+
+
 # ── FF金利先物からの織り込みパス ──────────────────────────
 # ZQ先物は「当該月のEFFR日次平均」で決済されるため、含意金利=100−価格。
 # 会合のない月の含意金利は、その時点の政策金利の織り込みそのものになる。
@@ -401,11 +434,10 @@ def compute_ff_path(bundle, today):
     contracts = (ff or {}).get("contracts") or []
     if not contracts:
         return None
-    effr_obs = _obs((bundle.get("forecast_series") or {}).get("EFFR"))
-    if not effr_obs:
+    now = policy_rate(bundle.get("forecast_series") or {})
+    if not now:
         return None
-    effr_last = effr_obs[-1]
-    effr = effr_last["value"]
+    effr = now["value"]   # 金利が変わった直後は、決定済みの変更幅を足した水準
 
     cs = sorted(contracts, key=lambda c: c["month"])
     by_month = {c["month"]: c for c in cs}
@@ -435,10 +467,13 @@ def compute_ff_path(bundle, today):
 
     rate = effr
     # 会合は済んだがFF金利の実績にまだ反映されていない場合（新しい金利が効くのは
-    # 決定日の翌日、その実績が公表されるのはさらに翌営業日）は、その会合の分を
-    # 先に解いて出発点を進めておく。
+    # 決定日の翌日、その実績が公表されるのはさらに翌営業日）は、その会合の分だけ出発点を
+    # 進めておく。決定の結果が誘導目標に出ていれば、それは上の effr にもう足してある。
+    # 出ていなければ、先物から会合後の水準を解いて進める。
     for dec in FOMC_DECISIONS:
-        if effr_last["date"] <= dec < today:
+        if now["date"] <= dec < today:
+            if now["adj"] and dec < now["targetDate"]:
+                continue
             r_end = solve_end(dec, rate)
             if r_end is not None:
                 rate = r_end
@@ -464,7 +499,8 @@ def compute_ff_path(bundle, today):
 
     direction = "利上げ" if delta12m > 12.5 else "利下げ" if delta12m < -12.5 else "据え置き"
     return {"asOf": ff.get("as_of"), "stale": bool(ff.get("stale")), "contracts": cs,
-            "points": points, "effr": effr, "delta12m": delta12m, "moves": delta12m / 25,
+            "points": points, "effr": effr, "effrAdj": now["adj"], "delta12m": delta12m,
+            "moves": delta12m / 25,
             "dir": direction, "meetings": meetings}
 
 
