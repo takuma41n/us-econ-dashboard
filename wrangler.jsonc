@@ -1,0 +1,11 @@
+// Cloudflare Workers（静的アセット）へのデプロイ設定。
+// GitHub Actions が生成した _site（index.html と data.json）をそのまま配信する。
+// Worker のコードは無い（"main" を書かない）ので、配信されるのは静的ファイルだけ。
+// デプロイは .github/workflows/update-data.yml の「Deploy to Cloudflare Workers」が行う。
+{
+  "name": "us-econ-dashboard",
+  "compatibility_date": "2026-12-01",
+  "assets": {
+    "directory": "./_site"
+  }
+}

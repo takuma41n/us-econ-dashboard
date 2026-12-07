@@ -156,6 +156,53 @@ GitHub Actions が定期的にFREDなどからデータを取得し、GitHub Pag
   ライブAPIを使う二段構え
 - 手動更新: リポジトリの Actions タブ → "Update data and deploy" → Run workflow
 
+## 閲覧を本人だけに制限する（Cloudflare への移行・準備中）
+
+閲覧を本人だけに制限できるように、配信先を GitHub Pages から Cloudflare に移す準備をしています。
+配信は Cloudflare Workers（静的ファイルの配信）、閲覧の制限は Cloudflare Access で行います。
+切り替えが済むまでは、GitHub Pages と Cloudflare の両方にデプロイします。
+
+- 設定は `wrangler.jsonc`。配信するのは `_site`（`index.html` と `data.json`）だけで、Worker の
+  コードはありません
+- Secrets に `CLOUDFLARE_API_TOKEN` と `CLOUDFLARE_ACCOUNT_ID` が登録されるまでは何もしません
+  （ワークフローは今までどおり動く）
+- Cloudflare へのデプロイが失敗しても、GitHub Pages への反映と通知は止まりません。実行結果の
+  ページに警告が出ます
+- デプロイのたびに、ログインしていない状態でアクセスして、閲覧の制限がかかっているかを確かめます。
+  誰でも見られる状態なら、実行結果のページに警告が出ます
+- リポジトリが公開の間は、実行ログも誰でも読めます。配信先の URL やアカウントの情報がログに
+  出ないよう、wrangler の出力は表示せず、成否と原因の見当だけを表示します
+
+### セットアップ（1回だけ）
+
+画面上の名前は、Cloudflare の公式ドキュメント（2026年12月時点）によります。
+
+1. Cloudflare のアカウントを作る（無料）
+2. ダッシュボードで **Workers & Pages** を開く。`workers.dev` のサブドメインがここで決まる
+   （配信先の URL は `https://us-econ-dashboard.<サブドメイン>.workers.dev` になる。サブドメインは変更できる）
+3. **Zero Trust** を開いて有効にする（チーム名を決めて Free プランを選ぶ。無料プランでも支払い方法の
+   入力が必要だが、請求はされない）
+4. 閲覧を制限する。**Workers & Pages** の概要ページにある **Protect all Workers** で Access を有効にし、
+   対象は **All traffic**、Authentication policy は **Cloudflare account**（このアカウントのメンバーだけが
+   ログインできる）を選ぶ。これは今後デプロイする Worker にも効くので、最初のデプロイより前に
+   済ませておける。Session duration を長くしておくと、ログインし直す回数が減る
+   - 概要ページに出てこない場合は、最初のデプロイの後に、Worker（`us-econ-dashboard`）の **Access**
+     タブ → **Protect this Worker behind Access** → **All traffic** で同じ設定をする
+5. API トークンを作る。Account API tokens → **Create Token** → Permission policies の Custom から
+   **Edit Cloudflare Workers** を選び、対象をこのアカウントだけに絞る
+6. アカウント ID を控える（**Workers & Pages** の Account Details にある **Account ID**）
+7. リポジトリの Secrets に `CLOUDFLARE_API_TOKEN` と `CLOUDFLARE_ACCOUNT_ID` を登録する
+
+登録後の最初の実行から、Cloudflare にもデプロイされます。Actions の「Deploy to Cloudflare Workers」の
+ログに「閲覧制限がかかっています」と出ていること、ブラウザで URL を開くとログイン画面になることを
+確かめます。
+
+- 通知をタップしたときに開く URL は、リポジトリの変数（Variables）`DASHBOARD_URL` で変えられます
+  （未設定なら GitHub Pages の URL）
+- 前回の `data.json`（通知の比較と、取得できなかった系列の引き継ぎに使う）は、GitHub Actions の
+  キャッシュにも保存しています。サイトを非公開にすると公開 URL からは取れなくなるためです。
+  切り替えまでは公開中のものを優先し、取れないときだけキャッシュを使います
+
 ## 取得に失敗したとき・自動更新が止まったとき
 
 古いデータを最新のように見せないための仕組みです。
@@ -201,7 +248,7 @@ GitHub は、60日間コミットが無いリポジトリの定期実行を通�
 python3 -m unittest discover -s tests -v
 ```
 
-取得のやり直しと前回分の引き継ぎを確かめます（外部には接続しません）。ワークフローでも
+取得のやり直し、前回分の引き継ぎ、通知の文面を確かめます（外部には接続しません）。ワークフローでも
 データ取得の前に実行し、通らなければデプロイしません。
 
 ## 指標更新のプッシュ通知（ntfy.sh）
@@ -209,9 +256,10 @@ python3 -m unittest discover -s tests -v
 指標に**新しい観測値が出たときだけ**、スマホに無料でプッシュ通知が届きます
 （ワークフローは平日1日11回・土日1日4回動きますが、値が変わらなければ通知しません）。
 
-仕組み: Actions がデプロイ前に公開中の `data.json` を保存し、デプロイ後に
-`notify_update.py` が新旧の最新観測日を比較 → 更新された指標をまとめて
-ntfy.sh にPOST。通知タップでダッシュボードが開きます。
+仕組み: Actions がデプロイ前に前回の `data.json`（公開中のもの。取れないときは前回の実行が
+キャッシュに保存したもの）を確保し、デプロイ後に `notify_update.py` が新旧の最新観測日を比較 →
+更新された指標をまとめて ntfy.sh にPOST。通知タップでダッシュボードが開きます
+（開く URL はリポジトリの変数 `DASHBOARD_URL` で変えられます）。
 
 セットアップ（スマホ側・初回のみ）:
 
@@ -232,6 +280,8 @@ config.json          # あなたのAPIキー（各自作成・コミットしな
 config.example.json  # 設定のひな形
 notify_update.py     # 指標更新時のntfy.shプッシュ通知（GitHub Actions用）
 tests/test_fetch.py  # fetch_data.py のテスト（取得のやり直し・前回分の引き継ぎ）
+tests/test_notify.py # notify_update.py のテスト（通知の文面・開く URL）
+wrangler.jsonc       # Cloudflare Workers へのデプロイ設定（_site を静的ファイルとして配信）
 cache/               # APIレスポンスのキャッシュ（自動生成、削除可）
 .github/workflows/update-data.yml  # 定期的な自動更新＆デプロイ、死活監視の ping
 ```
