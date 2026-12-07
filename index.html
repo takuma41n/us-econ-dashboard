@@ -92,7 +92,24 @@
     font-size: 12px;
   }
 
-  section { margin-top: 28px; }
+  /* セクションへのジャンプリンク（ページ先頭） */
+  html { scroll-behavior: smooth; }
+  @media (prefers-reduced-motion: reduce) { html { scroll-behavior: auto; } }
+  .jump { display: flex; flex-wrap: wrap; gap: 6px 8px; margin-top: 12px; }
+  .jump[hidden] { display: none; }
+  .jump a {
+    font-size: 12px;
+    color: var(--text-secondary);
+    text-decoration: none;
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: 999px;
+    padding: 4px 11px;
+    white-space: nowrap;
+  }
+  .jump a:hover, .jump a:focus-visible { color: var(--text-primary); border-color: var(--text-muted); }
+
+  section { margin-top: 28px; scroll-margin-top: 12px; }
   h2 {
     font-size: 13px;
     font-weight: 600;
@@ -252,6 +269,8 @@
 
 <div class="banner" id="banner"></div>
 
+<nav class="jump" id="jump" aria-label="セクションへ移動" hidden></nav>
+
 <div id="sections"><p class="loading-note">読み込み中…</p></div>
 
 <div id="forecast" hidden></div>
@@ -259,7 +278,7 @@
 <div id="tooltip"></div>
 
 <footer>
-  データ出典: FRED, Federal Reserve Bank of St. Louis ／ 次回発表予想は Federal Reserve Bank of Cleveland, Inflation Nowcasting ／ FF金利先物は CME 30-Day Fed Funds futures（Yahoo Finance経由・遅延データ） ／ 国債入札は U.S. Treasury（TreasuryDirect）。実績カードをクリックするとFREDの系列ページが開きます。<br>
+  データ出典: FRED, Federal Reserve Bank of St. Louis ／ 次回発表予想は Federal Reserve Bank of Cleveland, Inflation Nowcasting ／ FF金利先物は CME 30-Day Fed Funds futures（Yahoo Finance経由・遅延データ） ／ 国債入札は U.S. Treasury（TreasuryDirect） ／ ドル円は European Central Bank の参照レート（frankfurter.dev 経由）。実績カードをクリックするとFREDの系列ページが開きます。<br>
   This product uses the FRED® API but is not endorsed or certified by the Federal Reserve Bank of St. Louis.<br>
   色の意味: <span style="color:var(--good)">緑</span> = インフレ沈静化・雇用改善の方向 / <span style="color:var(--bad)">赤</span> = その逆。賃金指標はインフレ圧力の観点で色付けしています。<br>
   カードの「キャッシュ」は、今回は取得できず前回取得した値を使っていること、「データ古い」は、最新の日付が古く取得元か自動更新が止まっている可能性があることを示します。<br>
@@ -1099,6 +1118,109 @@ function buildAuctionDOM() {
 }
 buildAuctionDOM();
 
+/* ── 市場（為替） ──
+ * ドル円と、FRB の広義ドル指数。値・1ヶ月の変化率・1年レンジの中での位置は derive.py が
+ * 計算して derived.market に入れている。どちらが良い悪いという向きは無いので、色は付けない。
+ *   [カードID, 名前, 右上の表記, data.json の系列ID, FRED の系列ページを開くか, 小数の桁数, 単位,
+ *    上がったときの言い方, 下がったときの言い方, カードの補足, 「データ古い」とする日数]
+ */
+const STALE_H10_DAYS = 21;  // ドル指数は FRB が週1回まとめて公表し、約1週間遅れる
+const MARKET_CARDS = [
+  ["mk-usdjpy", "ドル円", "ECB 参照レート", "USDJPY", false, 2, "円", "円安", "円高",
+   "1ドルあたりの円（欧州中央銀行の参照レート）", STALE_DAILY_DAYS],
+  ["mk-dollar", "ドル指数（FRB・広義）", "DTWEXBGS", "DTWEXBGS", true, 2, "", "ドル高", "ドル安",
+   "主な貿易相手国の通貨に対するドルの強さ（2006年1月=100・約1週間遅れ）", STALE_H10_DAYS],
+];
+
+function buildMarketDOM() {
+  const sec = document.createElement("section");
+  sec.innerHTML = `<h2>市場（為替）</h2>`;
+  const grid = document.createElement("div");
+  grid.className = "grid";
+  for (const [id, label, tag, sid, fred] of MARKET_CARDS) {
+    const card = document.createElement("div");
+    card.className = "card loading" + (fred ? "" : " static");
+    card.id = id;
+    if (fred) {
+      card.addEventListener("click", (e) => {
+        if (e.target.closest("svg")) return; // スパークライン操作中の誤クリック防止
+        window.open("https://fred.stlouisfed.org/series/" + sid, "_blank");
+      });
+    }
+    card.innerHTML = `
+      <div class="card-head">
+        <span class="card-label">${label}</span>
+        <span class="card-sid">${tag}</span>
+      </div>
+      <div class="card-value-row">
+        <span class="card-value">—</span><span class="card-unit"></span>
+      </div>
+      <div class="card-meta">&nbsp;</div>`;
+    grid.appendChild(card);
+  }
+  sec.appendChild(grid);
+  const details = document.createElement("details");
+  details.className = "breakdown";
+  details.innerHTML = `<summary>為替のカードの見方</summary>
+  <div class="bd-note">
+    ドル円: 欧州中央銀行（ECB）が毎営業日に公表する参照レートから計算した、1ドルあたりの円（frankfurter.dev 経由）。市場の実勢レートより半日〜1日遅れる。
+    米国の金利が上がると金利差からドル高・円安になりやすく、急な円高は日本株の重しになりやすい（日経225センチメントの円成分にも同じ値を使っている）。
+  </div>
+  <div class="bd-note">
+    ドル指数（FRB・広義）: 米国の主な貿易相手国の通貨に対するドルの価値を、貿易量で重み付けした指数（FRED DTWEXBGS、2006年1月=100）。FRB が週1回まとめて公表するので約1週間遅れる。
+    ニュースでよく使われるドル指数（DXY。ユーロの比重が大きい）とは別の指数で、新興国の通貨も含む。
+    ドル高は、米国にとっては輸入物価の押し下げ（インフレの抑制）、米国外にとってはドル建ての債務や商品の負担増になる。
+  </div>
+  <div class="bd-note">
+    変化率は約1ヶ月前（暦30日前以前で最も新しい値）との比較。判定は1年レンジ（直近約260営業日の最小〜最大）の中での位置:
+    上から2割以内=1年レンジ上限付近、下から2割以内=1年レンジ下限付近、それ以外=1年レンジの中ほど。
+    為替には良い悪いの向きが無いので、色は付けていない。
+  </div>`;
+  sec.appendChild(details);
+  forecastEl.appendChild(sec);
+}
+buildMarketDOM();
+
+/* m は derived.market の1系列分（直近値、約1ヶ月前、変化率、1年レンジ、判定）、entry は観測値。
+ * 履歴が1年分に足りないときは label が null で、レンジの行を出さない */
+function renderMarketCard([id, , , , , dec, unit, upWord, downWord, note, staleDays], m, entry) {
+  if (!m) return fxError(id);
+  const pct = Number(m.chg1mPct.toFixed(1));
+  const delta = pct === 0
+    ? `<span class="dir">→ 変わらず</span>`
+    : `<span class="dir">${pct > 0 ? "▲" : "▼"} ${Math.abs(pct).toFixed(1)}%（${pct > 0 ? upWord : downWord}）</span>`;
+  const spec = { freq: "d", fmt: "num", dec, unit };
+  fxCardBody(id, `
+    <div class="card-value-row">
+      <span class="card-value">${m.last.value.toFixed(dec)}</span><span class="card-unit">${unit}</span>
+    </div>
+    <div class="card-meta">${fmtReleaseDate(m.last.date)}時点 ・ ${note}${oldChip(m.last.date, staleDays)}${cacheChip(m)}</div>
+    <div class="card-delta">${delta}　1ヶ月前 ${m.mAgo.value.toFixed(dec)}${unit}（${fmtReleaseDate(m.mAgo.date)}）</div>
+    <svg class="spark" preserveAspectRatio="none"></svg>
+    ${m.label == null ? "" : `${zoneHTML(m, "left")}
+    <div class="card-sub">1年レンジ ${m.lo.toFixed(dec)}〜${m.hi.toFixed(dec)}${unit}</div>`}`);
+  drawSpark(document.querySelector(`#${id} .spark`), spec, (entry && entry.observations) || []);
+}
+
+function renderMarket(market, fs) {
+  for (const card of MARKET_CARDS) renderMarketCard(card, (market || {})[card[3]], fs[card[3]]);
+}
+
+/* ── セクションへのジャンプリンク ──
+ * 実績カードのセクションは data.json の定義から作るので、表示のたびに見出しを集め直す。
+ * 見出しのかっこ書き（「債券市場（金利・…）」の後ろ）は省く。
+ */
+function buildJumpLinks() {
+  const nav = document.getElementById("jump");
+  const links = [];
+  document.querySelectorAll("#sections > section, #forecast > section").forEach((sec, i) => {
+    sec.id = `sec-${i + 1}`;
+    links.push(`<a href="#${sec.id}">${sec.querySelector("h2").textContent.split("（")[0]}</a>`);
+  });
+  nav.innerHTML = links.join("");
+  nav.hidden = links.length < 2;
+}
+
 const fmtOku = bn => `${Math.round(bn * 10).toLocaleString()}億ドル`;
 const auKind = r => (r.reopening ? "リオープン" : "新発");
 
@@ -1398,6 +1520,7 @@ function renderForecast(bundle) {
   renderTermPremiumCard(rates.termPremium, fs[TP_SID]);
   renderHYCard(dv.daily[HY_SID], fs[HY_SID]);
   renderAuctions(dv.auctions, bundle.auctions || null, dv.params);
+  renderMarket(dv.market, fs);
 }
 
 /* ── データ取得 ──
@@ -1569,6 +1692,7 @@ async function loadAll(force) {
     }
     renderForecast(bundle);
     forecastEl.hidden = false;
+    buildJumpLinks();
     updatedEl.textContent =
       "データ更新: " + new Date(bundle.generated_at)
         .toLocaleString("ja-JP", { dateStyle: "short", timeStyle: "short" });

@@ -694,6 +694,68 @@ class CardExtrasTest(unittest.TestCase):
         self.assertIn("cards", printed.call_args[0][0])
 
 
+class MarketTest(unittest.TestCase):
+    """「市場（為替）」のカード。値・1ヶ月の変化率・1年レンジの中での位置。"""
+
+    def bundle(self, fn, stale=False):
+        obs = synthetic_bundle._daily("2025-10-01", "2026-12-04", fn)
+        entry = {"series_id": "USDJPY", "units": "lin", "observations": obs}
+        if stale:
+            entry["stale"] = True
+        return {"forecast_series": {"USDJPY": entry}}
+
+    def test_change_is_a_percentage_of_the_value_a_month_ago(self):
+        got = derive.compute_market(self.bundle(lambda i: 150 + 0.04 * i))["USDJPY"]
+        self.assertEqual(got["last"]["date"], "2026-12-04")
+        self.assertEqual(got["mAgo"]["date"], "2026-11-04")
+        want = (got["last"]["value"] / got["mAgo"]["value"] - 1) * 100
+        self.assertAlmostEqual(got["chg1mPct"], want, places=9)
+        self.assertGreater(got["chg1mPct"], 0)   # 上がり続けているので円安の向き
+
+    def test_label_is_the_position_in_the_one_year_range_without_colour(self):
+        cases = [(lambda i: 150 + 0.04 * i, "1年レンジ上限付近"),
+                 (lambda i: 165 - 0.04 * i, "1年レンジ下限付近"),
+                 (lambda i: 150 + 5 * math.sin(i / 20), None)]
+        for fn, want in cases:
+            got = derive.compute_market(self.bundle(fn))["USDJPY"]
+            self.assertEqual(got["cls"], "")    # 為替に良い悪いの向きは無い
+            if want:
+                self.assertEqual(got["label"], want)
+            else:
+                pos = (got["last"]["value"] - got["lo"]) / (got["hi"] - got["lo"])
+                expected = ("1年レンジ上限付近" if pos >= 0.8 else
+                            "1年レンジ下限付近" if pos <= 0.2 else "1年レンジの中ほど")
+                self.assertEqual(got["label"], expected)
+
+    def test_series_that_is_missing_or_too_short_is_null(self):
+        got = derive.compute_market({"forecast_series": {}})
+        self.assertEqual(got, {"USDJPY": None, "DTWEXBGS": None})
+        short = self.bundle(lambda i: 150.0)
+        short["forecast_series"]["USDJPY"]["observations"] = \
+            short["forecast_series"]["USDJPY"]["observations"][-29:]
+        self.assertIsNone(derive.compute_market(short)["USDJPY"])
+
+    def test_range_is_left_out_when_history_is_shorter_than_a_year(self):
+        # 取得できず、約2ヶ月分しかない前回分を引き継いだとき。「1年レンジ」と言わない
+        bundle = self.bundle(lambda i: 150 + 0.04 * i)
+        obs = bundle["forecast_series"]["USDJPY"]["observations"]
+        bundle["forecast_series"]["USDJPY"]["observations"] = obs[-(derive.MARKET_RANGE_MIN_POINTS - 1):]
+        got = derive.compute_market(bundle)["USDJPY"]
+        self.assertEqual((got["lo"], got["hi"], got["label"], got["cls"]), (None, None, None, ""))
+        self.assertGreater(got["chg1mPct"], 0)   # 値と変化率は出す
+        bundle["forecast_series"]["USDJPY"]["observations"] = obs[-derive.MARKET_RANGE_MIN_POINTS:]
+        self.assertEqual(derive.compute_market(bundle)["USDJPY"]["label"], "1年レンジ上限付近")
+
+    def test_carried_over_data_is_marked(self):
+        self.assertTrue(derive.compute_market(self.bundle(lambda i: 150.0, stale=True))["USDJPY"]["stale"])
+        self.assertFalse(derive.compute_market(self.bundle(lambda i: 150.0))["USDJPY"]["stale"])
+
+    def test_synthetic_bundle_has_the_yen_card(self):
+        got = derive.derive(synthetic_bundle.build(), TODAY)["market"]
+        self.assertIsNotNone(got["USDJPY"])
+        self.assertIsNone(got["DTWEXBGS"])   # 合成データにはドル指数を入れていない
+
+
 class DeriveTest(unittest.TestCase):
     def test_empty_bundle(self):
         got = derive.derive({}, TODAY)
@@ -705,6 +767,7 @@ class DeriveTest(unittest.TestCase):
         self.assertEqual(got["rates"], {"curve": None, "decomp": None, "termPremium": None,
                                         "fwdInflation": None})
         self.assertEqual(got["auctions"], {"10-Year": None, "30-Year": None})
+        self.assertEqual(got["market"], {"USDJPY": None, "DTWEXBGS": None})
 
     def test_sections_can_be_null(self):
         # 取得できなかった取得元は null で入る

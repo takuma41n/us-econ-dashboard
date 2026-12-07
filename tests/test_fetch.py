@@ -110,6 +110,7 @@ class FakeWeb:
         self.fail = {}       # 対象 → 例外を作る関数
         self.fail_once = {}  # 同上（1回使ったら消える）
         self.calls = []      # 呼ばれた対象の履歴
+        self.urls = []       # 呼ばれた URL の履歴
         self.empty = set()   # 観測値0件で返す "<系列ID>:<units>"
 
     def target_of(self, url):
@@ -135,6 +136,7 @@ class FakeWeb:
         url = req.full_url
         target = self.target_of(url)
         self.calls.append(target)
+        self.urls.append(url)
         group = "fred" if urllib.parse.urlsplit(url).netloc == FRED_HOST else None
         for key in (target, group):
             if key in self.fail_once:
@@ -344,7 +346,7 @@ class BuildBundleTest(FetchTestCase):
         derived = bundle["derived"]
         self.assertEqual(derived["today"], "2026-12-07")
         self.assertEqual(sorted(derived),
-                         ["auctions", "cards", "daily", "ff_path", "forecast", "params", "rates", "today"])
+                         ["auctions", "cards", "daily", "ff_path", "forecast", "market", "params", "rates", "today"])
         self.assertEqual(sorted(derived["forecast"]),
                          ["labor", "market", "momentum", "nikkei", "policy", "wage"])
         json.dumps(bundle, allow_nan=False)   # NaN や無限大が混ざると画面で読めない
@@ -384,6 +386,14 @@ class BuildBundleTest(FetchTestCase):
         with self.assertRaises(SystemExit) as cm:
             self.build(None)
         self.assertIn("CPILFESL", str(cm.exception))
+
+    def test_yen_rate_is_requested_for_more_than_a_year(self):
+        # 為替のカードが1年の推移とレンジを出すので、1年分より長く取る
+        self.build(make_prev())
+        url = next(u for u in self.web.urls if "frankfurter" in u)
+        start = urllib.parse.urlsplit(url).path.rsplit("/", 1)[-1].split("..")[0]
+        days = (datetime.date.today() - datetime.date.fromisoformat(start)).days
+        self.assertGreaterEqual(days, 366)
 
     def test_optional_card_series_without_previous_data_is_left_out(self):
         # 後から足した補助的なカード（optional）は、取れず前回分も無くても更新を止めない。
