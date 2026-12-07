@@ -1034,13 +1034,24 @@ const DAILY_SPARK = { freq: "d", fmt: "pct", dec: 2 };  // 日次系列カード
  * 除いた「本当の」金利。利息を生まない金や、将来利益を割り引いて評価される株に逆風。 */
 const RY_CARD = "bd-real", RY_SID = "DFII10";
 
+/* イールドカーブ（2年10年差）・10年債利回りの変化の内訳・タームプレミアム。
+ * 値と判定は derive.py が計算して derived.rates に入れている。 */
+const CURVE_CARD = "bd-curve", CURVE_SID = "T10Y2Y";
+const DECOMP_CARD = "bd-decomp", DECOMP_SID = "DGS10";
+const TP_CARD = "bd-tp", TP_SID = "THREEFYTP10";
+const SPREAD_SPARK = { freq: "d", fmt: "num", dec: 2, unit: "pt", signed: true };
+const STALE_TP_DAYS = 21;  // タームプレミアムは週1回まとめて更新され、約1週間遅れる
+
 /* FRED系列のカード（クリックでFREDの系列ページを開く） */
-const FRED_BOND_CARDS = [[RY_CARD, "10年実質金利", RY_SID],
+const FRED_BOND_CARDS = [[CURVE_CARD, "イールドカーブ（2年10年差）", CURVE_SID],
+                         [DECOMP_CARD, "10年債利回りの変化の内訳", DECOMP_SID],
+                         [RY_CARD, "10年実質金利", RY_SID],
+                         [TP_CARD, "タームプレミアム（10年債）", TP_SID],
                          [HY_CARD, "ハイイールド債スプレッド", HY_SID]];
 
 function buildAuctionDOM() {
   const sec = document.createElement("section");
-  sec.innerHTML = `<h2>債券市場（実質金利・信用スプレッド・国債入札）</h2>`;
+  sec.innerHTML = `<h2>債券市場（金利・信用スプレッド・国債入札）</h2>`;
   const grid = document.createElement("div");
   grid.className = "grid";
   const cardsDef = [...FRED_BOND_CARDS,
@@ -1070,7 +1081,7 @@ function buildAuctionDOM() {
   sec.appendChild(grid);
   const details = document.createElement("details");
   details.className = "breakdown";
-  details.innerHTML = `<summary>入札結果の一覧と判定方法（実質金利・信用スプレッド含む）</summary><div id="au-breakdown-body"></div>`;
+  details.innerHTML = `<summary>入札結果の一覧と判定方法（金利・信用スプレッド含む）</summary><div id="au-breakdown-body"></div>`;
   sec.appendChild(details);
   forecastEl.appendChild(sec);
 }
@@ -1169,6 +1180,33 @@ function renderAuctionBreakdown(computed, au, params) {
     実質金利が上がると、利息を生まない金や、将来の利益を割り引いて評価される株（特にグロース株）に逆風になる。
     判定: 2.5%以上=強い引き締め、2.0%以上=引き締め的、1.0%以上=中立圏、0%以上=緩和的、マイナス=超緩和。
     水準の参考: 2008年11月 3.15%（金融危機時）、2023年10月 2.52%、2021年8月 −1.19%（過去最低）。
+    5年先5年の期待インフレ: 5年後から5年間の期待インフレ率（FRED T5YIFR。名目債と物価連動国債の利回りから計算）。
+    目先の原油価格などの影響を受けにくいので、長期のインフレ期待が落ち着いているかを見るのに使う。
+  </div>
+  <div class="bd-note">
+    イールドカーブ: 年限ごとの米国債利回り（FRED DGS2・DGS5・DGS10・DGS30、約1営業日遅れ）と、10年債 − 2年債の利回り差（FRED T10Y2Y。年限ごとの値より1営業日早く更新されることがある）。
+    利回り差がマイナス（逆イールド）は、市場が先々の利下げ、つまり景気の減速を見込んでいる状態。
+    この1ヶ月の形の変化を、2年債と10年債の動きから呼び分ける（利回り差の変化が0.05pt以上のとき。動きの大きいほうの年限を「主導」とする）。
+    ベア・スティープ=長期金利が主導して上昇（財政への懸念、インフレ懸念、タームプレミアムの拡大で起きやすい）。
+    ベア・フラット=短期金利が主導して上昇（利上げの織り込みが進むとき）。
+    ブル・スティープ=短期金利が主導して低下（利下げの織り込みが進むとき）。
+    ブル・フラット=長期金利が主導して低下（景気減速の懸念や、安全資産への資金移動で起きやすい）。
+    利回り差がほとんど変わらないときは「平行に上昇／平行に低下／ほぼ変わらず」（どちらの年限も0.05pt以上動いたときに上昇・低下とする）。
+    呼び名は動きの説明で、良し悪しの判定ではないので色は付けない。
+  </div>
+  <div class="bd-note">
+    10年債利回りの変化の内訳: 名目10年債利回り（DGS10）の変化を、実質金利（DFII10）の変化と、期待インフレ（名目 − 実質）の変化に分ける。
+    名目と実質の両方がある日どうしを比べる（1ヶ月=30日前以前、3ヶ月=91日前以前で最も新しい日）。
+    1ヶ月の変化が0.10pt以上のとき、その65%以上を占めた側を「主導」とする（どちらも65%に届かなければ「ともに」。0.10pt未満は「ほぼ変わらず」）。
+    実質金利が主導する上昇は金融環境の引き締まり（株や金に逆風）、期待インフレが主導する上昇は物価見通しの悪化を示す。
+    タームプレミアムの変化は、同じ利回りを「予想される短期金利の平均 + タームプレミアム」に分けたときの後者の変化で、上の内訳とは別の分け方（足し合わせない）。
+  </div>
+  <div class="bd-note">
+    タームプレミアム: 短期債を乗り換えていく代わりに10年債を持ち続けることに対して、投資家が求める上乗せ金利。
+    FRB のモデル（Kim-Wright）による推計値（FRED THREEFYTP10、10年ゼロクーポン債）で、週1回まとめて更新されるため約1週間遅れる。
+    国債の増発、インフレの先行きの不確実さ、海外勢や中央銀行の買いの減少で上がりやすい。
+    モデルの推計なので、水準そのものより変化の向きを見る。
+    判定は1年レンジ（直近約260営業日の最小〜最大）の中での位置: 上から2割以内=1年レンジ上限付近、下から2割以内=1年レンジ下限付近、それ以外=1年レンジの中ほど。
   </div>`;
   body.innerHTML = html;
 }
@@ -1179,15 +1217,100 @@ function chg1mDelta(ch) {
     : `<span class="dir ${ch > 0 ? "bad" : "good"}">${ch > 0 ? "▲" : "▼"} ${Math.abs(ch).toFixed(2)}pt</span>`;
 }
 
+/* 符号つきの小数。丸めて0になる値は「-0.00」ではなく「0.00」と書く */
+function signed(v, d = 2) {
+  const r = Number(v.toFixed(d));
+  return r === 0 ? (0).toFixed(d) : (r > 0 ? "+" : "") + r.toFixed(d);
+}
+
+/* 向きに良し悪しを付けない差（利回り差など） */
+function neutralDelta(ch) {
+  return ch === 0
+    ? `<span class="dir">→ 変わらず</span>`
+    : `<span class="dir">${ch > 0 ? "▲" : "▼"} ${Math.abs(ch).toFixed(2)}pt</span>`;
+}
+
+const cacheChip = x => (x.stale ? chipHTML("キャッシュ", CACHE_TITLE) : "");
+
+/* イールドカーブ。c は derived.rates.curve（年限ごとの利回り tenors、2年10年差 spread、
+ * この1ヶ月の形の変化の呼び名）、entry は2年10年差の観測値（スパークライン用）。 */
+function renderCurveCard(c, entry) {
+  if (!c) return fxError(CURVE_CARD);
+  const s = c.spread, ch = Math.round(s.chg1m * 100) / 100;
+  // 年限ごとの値は、2年10年差より1営業日遅れることがある。日付が違うときだけ書く
+  const tenorDate = c.asOf !== s.last.date ? `<span class="nw">（${fmtReleaseDate(c.asOf)}時点）</span>` : "";
+  const levels = c.tenors.map(t => `<span class="nw">${t.name} ${t.value.toFixed(2)}%</span>`).join(" ・ ");
+  const moves = c.tenors.map(t => `<span class="nw">${t.name} ${signed(t.chg1m)}</span>`).join(" ・ ");
+  fxCardBody(CURVE_CARD, `
+    <div class="card-value-row">
+      <span class="card-value">${signed(s.last.value)}</span><span class="card-unit">pt</span>
+    </div>
+    <div class="card-meta">${fmtReleaseDate(s.last.date)}時点 ・ 10年債 − 2年債の利回り差${c.inverted ? chipHTML("逆イールド", "10年債の利回りが2年債を下回っています") : ""}${oldChip(s.last.date, STALE_DAILY_DAYS)}${cacheChip(c)}</div>
+    <div class="card-delta">${neutralDelta(ch)}　1ヶ月前 ${signed(s.mAgo.value)}（${fmtReleaseDate(s.mAgo.date)}）</div>
+    <svg class="spark" preserveAspectRatio="none"></svg>
+    ${zoneHTML({ label: "この1ヶ月: " + c.label, cls: c.cls }, "left")}
+    <div class="card-sub">${levels}${tenorDate}</div>
+    <div class="card-sub">1ヶ月の変化（pt）: ${moves}</div>
+    ${s.lo != null ? `<div class="card-sub">利回り差の1年レンジ ${signed(s.lo)}〜${signed(s.hi)}</div>` : ""}`);
+  drawSpark(document.querySelector(`#${CURVE_CARD} .spark`), SPREAD_SPARK, (entry && entry.observations) || []);
+}
+
+/* 10年債利回りの変化の内訳。d は derived.rates.decomp（今の値 now、1ヶ月 m1・3ヶ月 m3 の変化と
+ * その内訳、判定）、entry は名目10年債利回りの観測値、tp はタームプレミアム（無ければその行を出さない）。 */
+function renderDecompCard(d, entry, tp) {
+  if (!d) return fxError(DECOMP_CARD);
+  const row = (name, p) => (p
+    ? `<div class="card-sub">${name}: <span class="nw">名目 ${signed(p.nominal)}</span> = <span class="nw">実質 ${signed(p.real)}</span>`
+      + ` + <span class="nw">期待インフレ ${signed(p.bei)}</span></div>`
+    : "");
+  const tpLine = tp
+    ? `<div class="card-sub">タームプレミアムの変化: <span class="nw">1ヶ月 ${signed(tp.chg1m)}</span>`
+      + (tp.chg3m != null ? ` ・ <span class="nw">3ヶ月 ${signed(tp.chg3m)}</span>` : "")
+      + `<span class="nw">（${fmtReleaseDate(tp.last.date)}時点）</span></div>`
+    : "";
+  fxCardBody(DECOMP_CARD, `
+    <div class="card-value-row">
+      <span class="card-value">${d.now.nominal.toFixed(2)}</span><span class="card-unit">%</span>
+    </div>
+    <div class="card-meta">${fmtReleaseDate(d.now.date)}時点 ・ 名目10年債利回り${oldChip(d.now.date, STALE_DAILY_DAYS)}${cacheChip(d)}</div>
+    <div class="card-delta">${chg1mDelta(Math.round(d.m1.nominal * 100) / 100)}　1ヶ月前 ${d.m1.from.nominal.toFixed(2)}%（${fmtReleaseDate(d.m1.from.date)}）</div>
+    <svg class="spark" preserveAspectRatio="none"></svg>
+    ${zoneHTML({ label: "この1ヶ月: " + d.label, cls: d.cls }, "left")}
+    ${row("1ヶ月の変化（pt）", d.m1)}
+    ${row("3ヶ月の変化（pt）", d.m3)}
+    ${tpLine}`);
+  drawSpark(document.querySelector(`#${DECOMP_CARD} .spark`), DAILY_SPARK, (entry && entry.observations) || []);
+}
+
+/* タームプレミアム。t は derived.rates.termPremium（直近値、約1ヶ月前との差、1年レンジ、判定）。 */
+function renderTermPremiumCard(t, entry) {
+  if (!t) return fxError(TP_CARD);
+  fxCardBody(TP_CARD, `
+    <div class="card-value-row">
+      <span class="card-value">${t.last.value.toFixed(2)}</span><span class="card-unit">%</span>
+    </div>
+    <div class="card-meta">${fmtReleaseDate(t.last.date)}時点 ・ 長期債を持つことへの上乗せ金利（FRBの推計・約1週間遅れ）${oldChip(t.last.date, STALE_TP_DAYS)}${cacheChip(t)}</div>
+    <div class="card-delta">${chg1mDelta(Math.round(t.chg1m * 100) / 100)}　1ヶ月前 ${t.mAgo.value.toFixed(2)}%（${fmtReleaseDate(t.mAgo.date)}）</div>
+    <svg class="spark" preserveAspectRatio="none"></svg>
+    ${zoneHTML(t, "left")}
+    <div class="card-sub">1年レンジ ${t.lo.toFixed(2)}〜${t.hi.toFixed(2)}%</div>`);
+  drawSpark(document.querySelector(`#${TP_CARD} .spark`), DAILY_SPARK, (entry && entry.observations) || []);
+}
+
 /* 日次系列のカード。r・h は統計と判定（derived.daily の1系列分: 直近値 last、約1ヶ月前 mAgo と
- * その差 chg1m、1年レンジ lo〜hi、判定）、entry は観測値そのもの（スパークライン用）。 */
-function renderRealYieldCard(r, entry) {
+ * その差 chg1m、1年レンジ lo〜hi、判定）、entry は観測値そのもの（スパークライン用）。
+ * fwd は5年先5年の期待インフレ（derived.rates.fwdInflation。無ければその行を出さない）。 */
+function renderRealYieldCard(r, entry, fwd) {
   if (!r) return fxError(RY_CARD);
   const v = r.last.value, ch = Math.round(r.chg1m * 100) / 100;
   // 名目 = 実質 + 期待インフレ（nominal は同じ日の名目10年債利回り。無ければ分解を出さない）
   const split = r.nominal != null
     ? `<span class="nw">名目 ${r.nominal.toFixed(2)}%</span> = <span class="nw">実質 ${v.toFixed(2)}%</span>`
       + ` + <span class="nw">期待インフレ ${(r.nominal - v).toFixed(2)}%</span>`
+    : "";
+  const fwdLine = fwd
+    ? `<div class="card-sub">5年先5年の期待インフレ <span class="nw">${fwd.last.value.toFixed(2)}%</span>`
+      + `<span class="nw">（1ヶ月前 ${fwd.mAgo.value.toFixed(2)}%）</span></div>`
     : "";
   fxCardBody(RY_CARD, `
     <div class="card-value-row">
@@ -1198,6 +1321,7 @@ function renderRealYieldCard(r, entry) {
     <svg class="spark" preserveAspectRatio="none"></svg>
     ${zoneHTML(r, "left")}
     ${split ? `<div class="card-sub">${split}</div>` : ""}
+    ${fwdLine}
     <div class="card-sub">1年レンジ ${r.lo.toFixed(2)}〜${r.hi.toFixed(2)}%</div>
     <div class="card-release">参考: <span class="nw">2008年11月 3.15%</span> ・ <span class="nw">2023年10月 2.52%</span> ・ <span class="nw">2021年8月 −1.19%</span></div>`);
   drawSpark(document.querySelector(`#${RY_CARD} .spark`), DAILY_SPARK, entry.observations);
@@ -1255,7 +1379,11 @@ function renderForecast(bundle) {
   renderNowcastCard("fx-nc-cpi", nc, "cpi_core", "cpi", "CPI", fx.momentum, "CPILFESL");
   renderNowcastCard("fx-nc-pce", nc, "pce_core", "pce", "PCE", fx.momentum, "PCEPILFE");
   renderBreakdown(fx, nc, ffp);
-  renderRealYieldCard(dv.daily[RY_SID], fs[RY_SID]);
+  const rates = dv.rates || {};
+  renderCurveCard(rates.curve, fs[CURVE_SID]);
+  renderDecompCard(rates.decomp, fs[DECOMP_SID], rates.termPremium);
+  renderRealYieldCard(dv.daily[RY_SID], fs[RY_SID], rates.fwdInflation);
+  renderTermPremiumCard(rates.termPremium, fs[TP_SID]);
   renderHYCard(dv.daily[HY_SID], fs[HY_SID]);
   renderAuctions(dv.auctions, bundle.auctions || null, dv.params);
 }

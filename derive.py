@@ -39,6 +39,13 @@ DAILY_RANGE_POINTS = 260  # 日次系列の「1年レンジ」に使う点数（
 AUCTION_TERMS = ("10-Year", "30-Year")
 DAILY_SERIES = ("DFII10", "BAMLH0A0HYM2")
 
+# イールドカーブに出す年限（FRED の系列ID、表示名）
+CURVE_TENORS = (("DGS2", "2年"), ("DGS5", "5年"), ("DGS10", "10年"), ("DGS30", "30年"))
+CURVE_MOVE_MIN = 0.05    # 1ヶ月の変化がこの幅（pt）以上なら「動いた」とみなす（傾き・水準とも）
+DECOMP_MOVE_MIN = 0.10   # 10年債利回りの1ヶ月の変化がこの幅（pt）未満なら「ほぼ変わらず」
+DECOMP_LEAD_SHARE = 0.65 # 変化のうち、この割合以上を占めた側を「主導」とする
+RATES_KEYS = ("curve", "decomp", "termPremium", "fwdInflation")
+
 
 # ── 小道具 ────────────────────────────────────────────────
 
@@ -487,6 +494,178 @@ def compute_daily(bundle):
     return out
 
 
+# ── 金利（イールドカーブ・10年債の変化の内訳・タームプレミアム） ──
+
+def _on_or_before(obs, date):
+    """date 以前で最も新しい観測。無ければ None。"""
+    return next((o for o in reversed(obs) if o["date"] <= date), None)
+
+
+def _days_before(iso, days):
+    return (datetime.date.fromisoformat(iso) - datetime.timedelta(days=days)).isoformat()
+
+
+def _diff(a, b):
+    """利回りどうしの差。元の値は小数2〜4桁なので、引き算の端数（0.15000000000000036 など）を落とす。"""
+    return round(a - b, 4)
+
+
+def judge_curve(d2, d10):
+    """2年債と10年債の利回りの変化（pt）から、カーブの形の変化を呼び分ける。
+
+    傾き（10年 − 2年）が広がればスティープ化、縮めばフラット化。動きの大きいほうの年限が
+    主導したとみて、それが上昇ならベア（債券安）、低下ならブル（債券高）。
+    傾きがほとんど変わらないときは、全体の上下だけを言う。
+    """
+    d2, d10 = _round_half_up(d2, 2), _round_half_up(d10, 2)  # 画面に出る数字と同じ丸め
+    slope = _round_half_up(d10 - d2, 2)
+    eps = 1e-9
+    if abs(slope) < CURVE_MOVE_MIN - eps:
+        if min(d2, d10) >= CURVE_MOVE_MIN - eps:
+            return _judge("平行に上昇")
+        if max(d2, d10) <= -CURVE_MOVE_MIN + eps:
+            return _judge("平行に低下")
+        return _judge("ほぼ変わらず")
+    lead = d10 if abs(d10) >= abs(d2) else d2
+    if slope > 0:
+        return _judge("ベア・スティープ（長期金利が主導して上昇）" if lead > 0
+                      else "ブル・スティープ（短期金利が主導して低下）")
+    return _judge("ベア・フラット（短期金利が主導して上昇）" if lead > 0
+                  else "ブル・フラット（長期金利が主導して低下）")
+
+
+def compute_curve(bundle):
+    """イールドカーブ。各年限の利回りと1ヶ月の変化、2年10年差、形の変化の呼び名。
+
+    年限ごとの値は、全年限がそろっている最も新しい日（asOf）のもの。1ヶ月前は、
+    その30日前以前で最も新しい日（10年債の観測日に合わせる）。
+    2年10年差（spread）は T10Y2Y があればそれを使う。年限ごとの系列より1営業日早く
+    更新されるので、日付が asOf より新しいことがある。
+    """
+    fs = bundle.get("forecast_series") or {}
+    series = {sid: _obs(fs.get(sid)) for sid, _ in CURVE_TENORS}
+    if not series["DGS2"] or not series["DGS10"]:
+        return None
+    as_of = min(obs[-1]["date"] for obs in series.values() if obs)
+    base = _on_or_before(series["DGS10"], _days_before(as_of, 30))
+    if base is None:
+        return None  # 1ヶ月前と比べられるだけの長さが無い
+
+    tenors, by_id = [], {}
+    for sid, name in CURVE_TENORS:
+        now, ago = _on_or_before(series[sid], as_of), _on_or_before(series[sid], base["date"])
+        if not now or not ago:
+            continue
+        item = {"id": sid, "name": name, "value": now["value"], "chg1m": _diff(now["value"], ago["value"])}
+        tenors.append(item)
+        by_id[sid] = item
+    if "DGS2" not in by_id or "DGS10" not in by_id:
+        return None
+
+    spread = daily_stats(fs.get("T10Y2Y"))
+    if spread is None:  # 取れていないときは、年限ごとの値から計算する（1年レンジは出せない）
+        now = _diff(by_id["DGS10"]["value"], by_id["DGS2"]["value"])
+        chg = _diff(by_id["DGS10"]["chg1m"], by_id["DGS2"]["chg1m"])
+        spread = {"last": {"date": as_of, "value": now},
+                  "mAgo": {"date": base["date"], "value": _diff(now, chg)},
+                  "chg1m": chg, "lo": None, "hi": None, "stale": False}
+    else:
+        spread["chg1m"] = _diff(spread["last"]["value"], spread["mAgo"]["value"])
+    stale = spread["stale"] or any((fs.get(sid) or {}).get("stale") for sid, _ in CURVE_TENORS)
+    return {"asOf": as_of, "mAgoDate": base["date"], "tenors": tenors, "spread": spread,
+            "inverted": spread["last"]["value"] < 0, "stale": bool(stale),
+            **judge_curve(by_id["DGS2"]["chg1m"], by_id["DGS10"]["chg1m"])}
+
+
+def judge_decomp(d_nominal, d_real):
+    """10年債利回りの変化を、実質金利と期待インフレのどちらが主導したかで呼び分ける。"""
+    n = _round_half_up(d_nominal, 2)
+    eps = 1e-9
+    if abs(n) < DECOMP_MOVE_MIN - eps:
+        return _judge("ほぼ変わらず")
+    way = "上昇" if n > 0 else "低下"
+    share = d_real / d_nominal  # 実質金利の変化が占める割合（逆向きなら負、名目より大きければ1超）
+    if share >= DECOMP_LEAD_SHARE - eps:
+        return _judge(f"実質金利が主導して{way}")
+    if share <= 1 - DECOMP_LEAD_SHARE + eps:
+        return _judge(f"期待インフレが主導して{way}")
+    return _judge(f"実質金利と期待インフレがともに{way}")
+
+
+def compute_decomp(bundle):
+    """10年債利回りの変化を「実質金利の変化 + 期待インフレの変化」に分ける（1ヶ月・3ヶ月）。
+
+    期待インフレ = 名目10年債利回り − 10年実質金利（ブレークイーブン・インフレ率）。
+    名目と実質の両方がそろっている日どうしで比べる。判定は1ヶ月の変化で付ける。
+    """
+    fs = bundle.get("forecast_series") or {}
+    nominal = {o["date"]: o["value"] for o in _obs(fs.get("DGS10"))}
+    real = [o for o in _obs(fs.get("DFII10")) if o["date"] in nominal]
+    if not real:
+        return None
+
+    def at(o):
+        n = nominal[o["date"]]
+        return {"date": o["date"], "nominal": n, "real": o["value"], "bei": _diff(n, o["value"])}
+
+    now = at(real[-1])
+    periods = {}
+    for key, days in (("m1", 30), ("m3", 91)):
+        base = _on_or_before(real, _days_before(now["date"], days))
+        if base is None:
+            periods[key] = None
+            continue
+        b = at(base)
+        periods[key] = {"from": b, "nominal": _diff(now["nominal"], b["nominal"]),
+                        "real": _diff(now["real"], b["real"]), "bei": _diff(now["bei"], b["bei"])}
+    if periods["m1"] is None:
+        return None
+    stale = any((fs.get(sid) or {}).get("stale") for sid in ("DGS10", "DFII10"))
+    return {"now": now, **periods, "stale": bool(stale),
+            **judge_decomp(periods["m1"]["nominal"], periods["m1"]["real"])}
+
+
+def judge_range_position(value, lo, hi):
+    """1年レンジ（最小〜最大）の中での位置を言う。色は付けない。"""
+    pos = (value - lo) / (hi - lo) if hi > lo else 0.5
+    eps = 1e-9
+    if pos >= 0.8 - eps:
+        return _judge("1年レンジ上限付近")
+    if pos <= 0.2 + eps:
+        return _judge("1年レンジ下限付近")
+    return _judge("1年レンジの中ほど")
+
+
+def compute_term_premium(bundle):
+    """10年債のタームプレミアム（FRB の Kim-Wright モデルの推計値）。3ヶ月前との差も出す。"""
+    entry = (bundle.get("forecast_series") or {}).get("THREEFYTP10")
+    tp = daily_stats(entry)
+    if tp is None:
+        return None
+    base = _on_or_before(_obs(entry), _days_before(tp["last"]["date"], 91))
+    tp["chg1m"] = _diff(tp["last"]["value"], tp["mAgo"]["value"])
+    tp["chg3m"] = _diff(tp["last"]["value"], base["value"]) if base else None
+    tp.update(judge_range_position(tp["last"]["value"], tp["lo"], tp["hi"]))
+    return tp
+
+
+def compute_fwd_inflation(bundle):
+    """5年先5年の期待インフレ率（5年後から5年間の期待インフレ。目先の原油などの影響を受けにくい）。"""
+    stats = daily_stats((bundle.get("forecast_series") or {}).get("T5YIFR"))
+    if stats:
+        stats["chg1m"] = _diff(stats["last"]["value"], stats["mAgo"]["value"])
+    return stats
+
+
+def compute_rates(bundle):
+    return {
+        "curve": _guard("rates.curve", lambda: compute_curve(bundle), None),
+        "decomp": _guard("rates.decomp", lambda: compute_decomp(bundle), None),
+        "termPremium": _guard("rates.termPremium", lambda: compute_term_premium(bundle), None),
+        "fwdInflation": _guard("rates.fwdInflation", lambda: compute_fwd_inflation(bundle), None),
+    }
+
+
 # ── 国債入札 ──────────────────────────────────────────────
 
 def compute_auction(term, today):
@@ -541,6 +720,7 @@ def derive(bundle, today=None):
         "forecast": _guard("forecast", lambda: compute_forecast(bundle), empty_forecast),
         "ff_path": _guard("ff_path", lambda: compute_ff_path(bundle, today), None),
         "daily": _guard("daily", lambda: compute_daily(bundle), {k: None for k in DAILY_SERIES}),
+        "rates": _guard("rates", lambda: compute_rates(bundle), {k: None for k in RATES_KEYS}),
         "auctions": _guard("auctions", lambda: compute_auctions(bundle, today),
                            {k: None for k in AUCTION_TERMS}),
     }

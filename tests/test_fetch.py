@@ -337,7 +337,7 @@ class BuildBundleTest(FetchTestCase):
         derived = bundle["derived"]
         self.assertEqual(derived["today"], "2026-12-07")
         self.assertEqual(sorted(derived),
-                         ["auctions", "daily", "ff_path", "forecast", "params", "today"])
+                         ["auctions", "daily", "ff_path", "forecast", "params", "rates", "today"])
         self.assertEqual(sorted(derived["forecast"]),
                          ["labor", "market", "momentum", "nikkei", "policy", "wage"])
         json.dumps(bundle, allow_nan=False)   # NaN や無限大が混ざると画面で読めない

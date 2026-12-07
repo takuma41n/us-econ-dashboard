@@ -79,6 +79,10 @@ def make_row(bundle):
     row["levels"] = {sid: _latest(e) for sid, e in (bundle.get("forecast_series") or {}).items()}
     row["nowcast"] = _nowcast(bundle.get("nowcast"))
 
+    # 金利のカードの判定（値そのものは levels に入っている）
+    rates = derived.get("rates") or {}
+    row["rates"] = {key: (rates.get(key) or {}).get("label") for key in ("curve", "decomp", "termPremium")}
+
     row["daily"] = {
         sid: None if not v else {"date": v["last"]["date"], "value": v["last"]["value"],
                                  "chg1m": _round(v.get("chg1m")), "label": v.get("label")}
