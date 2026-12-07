@@ -1,0 +1,442 @@
+"""derive.py（スコア・判定・会合ごとの確率などの計算）のテスト。
+
+外部には接続しない。使うのは式で作った合成データ（tests/synthetic_bundle.py）だけ。
+
+- GoldenTest: 計算を画面の JavaScript から Python に移したときに、移す前の JavaScript で
+  合成データを計算した結果（tests/golden_derived.json）と一致することを確かめる。
+  計算式を意図して変えたときは、この正解のほうも直すこと。
+- それ以外: 手で計算できる小さな入力で、個々の関数と判定の境目を確かめる。
+
+実行:  python3 -m unittest discover -s tests -v
+"""
+import copy
+import json
+import math
+import os
+import sys
+import unittest
+from unittest import mock
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, os.path.dirname(HERE))
+sys.path.insert(0, HERE)
+import derive  # noqa: E402
+import synthetic_bundle  # noqa: E402
+
+TODAY = synthetic_bundle.TODAY
+
+
+def obs(*pairs):
+    return [{"date": d, "value": v} for d, v in pairs]
+
+
+def levels(start_ym, values, skip=()):
+    """start_ym から1ヶ月ごとの指数水準。skip の月は入れない（欠損）。"""
+    out = []
+    y, m = int(start_ym[:4]), int(start_ym[5:7])
+    for v in values:
+        ym = f"{y:04d}-{m:02d}"
+        if ym not in skip:
+            out.append({"date": ym + "-01", "value": v})
+        y, m = (y + 1, 1) if m == 12 else (y, m + 1)
+    return out
+
+
+class GoldenTest(unittest.TestCase):
+    """移す前の JavaScript の結果と一致すること。"""
+
+    @classmethod
+    def setUpClass(cls):
+        with open(os.path.join(HERE, "golden_derived.json"), encoding="utf-8") as f:
+            cls.golden = json.load(f)
+        cls.bundle = synthetic_bundle.build()
+
+    def assert_same(self, want, got, path):
+        if isinstance(want, dict):
+            self.assertIsInstance(got, dict, path)
+            for key, value in want.items():
+                self.assertIn(key, got, f"{path}.{key}")
+                self.assert_same(value, got[key], f"{path}.{key}")
+        elif isinstance(want, list):
+            self.assertIsInstance(got, list, path)
+            self.assertEqual(len(want), len(got), path)
+            for i, (a, b) in enumerate(zip(want, got)):
+                self.assert_same(a, b, f"{path}[{i}]")
+        elif isinstance(want, bool) or want is None or isinstance(want, str):
+            self.assertEqual(want, got, path)
+        else:
+            self.assertTrue(math.isclose(want, got, rel_tol=1e-9, abs_tol=1e-9),
+                            f"{path}: {want!r} != {got!r}")
+
+    def test_matches_previous_javascript(self):
+        self.assertEqual(sorted(self.golden), ["2026-12-07", "2026-12-10", "2027-02-01"])
+        for today, want in self.golden.items():
+            got = json.loads(json.dumps(derive.derive(self.bundle, today)))
+            with self.subTest(today=today):
+                self.assert_same(want, got, "derived")
+
+    def test_every_card_is_computed(self):
+        # 合成データは全カードの材料がそろっている。どれかが None なら比較が素通りになる
+        got = derive.derive(self.bundle, TODAY)
+        for key, value in got["forecast"].items():
+            self.assertIsNotNone(value, key)
+        self.assertIsNotNone(got["ff_path"])
+        for group in ("daily", "auctions"):
+            for key, value in got[group].items():
+                self.assertIsNotNone(value, key)
+
+    def test_does_not_modify_bundle(self):
+        before = copy.deepcopy(self.bundle)
+        derive.derive(self.bundle, TODAY)
+        self.assertEqual(before, self.bundle)
+
+    def test_result_is_json_serializable(self):
+        text = json.dumps(derive.derive(self.bundle, TODAY), allow_nan=False)
+        self.assertIn('"forecast"', text)
+
+
+class AnnualizedAtTest(unittest.TestCase):
+    def test_exact_base_month(self):
+        # 毎月1%ずつ上がる指数: 3ヶ月前比の年率は 1.01^12 − 1
+        data = levels("2026-01", [100 * 1.01 ** i for i in range(13)])
+        got = derive.annualized_at(data, 3)
+        self.assertAlmostEqual(got["value"], (1.01 ** 12 - 1) * 100, places=9)
+        self.assertFalse(got["approx"])
+        self.assertAlmostEqual(derive.annualized_at(data, 12)["value"], (1.01 ** 12 - 1) * 100, places=9)
+
+    def test_missing_base_month_uses_earlier_month(self):
+        # 2026-10 から3ヶ月前の 2026-07 が欠損 → 2026-06 を基準に4ヶ月として年率換算（概算）
+        data = levels("2026-01", [100, 101, 102, 103, 104, 105, 106, 107, 108, 110], skip=("2026-07",))
+        got = derive.annualized_at(data, 3)
+        self.assertTrue(got["approx"])
+        self.assertAlmostEqual(got["value"], ((110 / 105) ** (12 / 4) - 1) * 100, places=9)
+
+    def test_gap_too_large(self):
+        # 基準にできる月が3ヶ月を超えて前にしか無ければ計算しない
+        data = obs(("2025-01-01", 100.0), ("2026-10-01", 110.0))
+        self.assertIsNone(derive.annualized_at(data, 3))
+        self.assertIsNotNone(derive.annualized_at(obs(("2026-03-01", 100.0), ("2026-10-01", 110.0)), 6))
+
+    def test_not_enough_data(self):
+        self.assertIsNone(derive.annualized_at([], 3))
+        self.assertIsNone(derive.annualized_at(obs(("2026-10-01", 110.0)), 3))
+        self.assertIsNone(derive.annualized_at(obs(("2026-07-01", 0.0), ("2026-10-01", 110.0)), 3))
+
+
+class JudgeTest(unittest.TestCase):
+    def labels(self, fn, cases):
+        for args, label, cls in cases:
+            args = args if isinstance(args, tuple) else (args,)
+            with self.subTest(args=args):
+                self.assertEqual(fn(*args), {"label": label, "cls": cls})
+
+    def test_policy(self):
+        self.labels(derive.judge_policy, [
+            (-60.01, "強いハト（利下げ圧力）", "good"), (-60, "ハト寄り（緩和方向）", "good"),
+            (-20.01, "ハト寄り（緩和方向）", "good"), (-20, "中立", ""), (20, "中立", ""),
+            (20.01, "タカ寄り（引き締め圧力）", "bad"), (60, "タカ寄り（引き締め圧力）", "bad"),
+            (60.01, "強いタカ（引き締め圧力）", "bad"),
+        ])
+
+    def test_momentum(self):
+        self.labels(derive.judge_momentum, [
+            ((-0.76, False), "減速中（ディスインフレ）", "good"), ((-0.75, False), "やや減速", "good"),
+            ((-0.25, False), "横ばい", ""), ((0.25, False), "横ばい", ""),
+            ((0.26, False), "やや加速", "bad"), ((0.75, False), "やや加速", "bad"),
+            ((0.76, False), "加速中", "bad"),
+            ((-2.0, True), "デフレ圏（物価下落）", "bad"),  # 物価が下がっているときは「減速」を良い意味にしない
+        ])
+
+    def test_labor_and_sentiment_are_green_when_high(self):
+        self.labels(derive.judge_labor, [
+            (-61, "急悪化（後退シグナル）", "bad"), (-21, "軟化（冷え込み）", "bad"), (0, "中立", ""),
+            (21, "改善（雇用堅調）", "good"), (61, "強い改善（過熱気味）", "good"),
+        ])
+        self.labels(derive.judge_sentiment, [
+            (-61, "急落恐怖（パニック）", "bad"), (-21, "リスクオフ（警戒）", "bad"), (0, "中立", ""),
+            (21, "リスクオン", "good"), (61, "強いモメンタム", "good"),
+        ])
+
+    def test_wage(self):
+        self.labels(derive.judge_wage, [
+            (-0.76, "減速中（賃金圧力後退）", "good"), (-0.26, "やや減速", "good"), (0, "横ばい", ""),
+            (0.26, "やや加速", "bad"), (0.76, "加速中（賃金インフレ圧力）", "bad"),
+        ])
+
+    def test_real_yield(self):
+        self.labels(derive.judge_real_yield, [
+            (2.5, "強い引き締め", "bad"), (2.49, "引き締め的", "bad"), (2.0, "引き締め的", "bad"),
+            (1.99, "中立圏", ""), (1.0, "中立圏", ""), (0.99, "緩和的", ""), (0, "緩和的", ""),
+            (-0.01, "マイナス（超緩和）", ""),
+        ])
+
+    def test_high_yield(self):
+        # 引数は (水準, 1ヶ月前との差, 1年の最小, 1年の最大)
+        self.labels(derive.judge_high_yield, [
+            ((7.0, 0.0, 3.0, 7.0), "危機水準（2008年・2020年級）", "bad"),
+            ((5.0, 0.0, 3.0, 5.0), "信用ストレス", "bad"),
+            ((4.0, 1.0, 3.0, 4.6), "急拡大（要警戒）", "bad"),
+            ((4.0, 0.5, 3.0, 4.6), "拡大中（警戒）", "bad"),
+            ((4.0, 0.495, 3.0, 4.6), "拡大中（警戒）", "bad"),   # 画面の表示（0.50）と同じ丸めで判定
+            ((4.0, 0.494, 3.0, 4.6), "平常", ""),
+            ((3.4, 0.1, 2.5, 3.5), "1年レンジ上限付近", ""),      # 3.5%未満でも、レンジの上のほうなら楽観としない
+            ((3.3, 0.1, 2.5, 3.5), "1年レンジ上限付近", ""),      # ちょうど80%
+            ((3.2, 0.1, 2.5, 3.5), "平常", ""),
+            ((2.7, -0.2, 2.5, 3.5), "低水準", "good"),            # ちょうど20%
+            ((2.8, -0.2, 2.5, 3.5), "平常", ""),
+            ((3.6, -0.2, 3.5, 4.5), "平常", ""),                  # レンジの下でも 3.5% 以上なら低水準としない
+            ((3.0, 0.0, 3.0, 3.0), "平常", ""),                   # 1年間まったく動いていない
+        ])
+
+    def test_auction_only_weak_is_colored(self):
+        self.labels(derive.judge_auction, [
+            ((0.3, False), "需要 強め", ""), ((0.29, False), "需要 平均並み", ""),
+            ((-0.29, False), "需要 平均並み", ""), ((-0.3, False), "需要 弱め", "bad"),
+            ((-0.3, True), "需要 弱め", ""),   # 結果が古いときは色を付けない
+            ((0.9, True), "需要 強め", ""),
+        ])
+
+
+class ForecastTest(unittest.TestCase):
+    def test_policy_score_by_hand(self):
+        # コアPCE が毎月同じ率で上がる → 3ヶ月年率 = 前年比 = π
+        growth = 1.03 ** (1 / 12)
+        bundle = {
+            "series": {"UNRATE": {"observations": obs(("2026-11-01", 4.5))}},
+            "forecast_series": {
+                "PCEPILFE": {"observations": levels("2025-01", [100 * growth ** i for i in range(23)])},
+                "EFFR": {"observations": obs(("2026-12-03", 4.0))},
+                "NROU": {"observations": obs(("2026-10-01", 4.3))},
+                "DGS2": {"observations": obs(("2026-12-03", 4.3))},
+                "EXPINF1YR": {"observations": obs(("2026-11-01", 2.5))},
+            },
+        }
+        p = derive.compute_forecast(bundle)["policy"]
+        self.assertAlmostEqual(p["pi"], 3.0, places=9)
+        # i* = 3 + 0.5 + 0.5×(3−2) + (4.3−4.5) = 3.8 → テイラー差 −0.2、市場 +0.3、期待インフレ +0.5
+        self.assertAlmostEqual(p["istar"], 3.8, places=9)
+        self.assertAlmostEqual(p["taylorGap"], -0.2, places=9)
+        self.assertAlmostEqual(p["mkt"], 0.3, places=9)
+        self.assertAlmostEqual(p["expGap"], 0.5, places=9)
+        self.assertAlmostEqual(p["score"], (0.4 * -0.1 + 0.4 * 0.2 + 0.2 * 0.5) * 100, places=9)
+        self.assertEqual((p["label"], p["cls"]), ("中立", ""))
+
+    def test_missing_inputs_give_none_not_error(self):
+        got = derive.compute_forecast({})
+        self.assertEqual(got, {k: None for k in ("momentum", "policy", "market", "nikkei", "wage", "labor")})
+
+    def test_steady_inflation_is_flat(self):
+        data = levels("2024-06", [300 * 1.002 ** i for i in range(30)])
+        bundle = {"forecast_series": {"CPILFESL": {"observations": data},
+                                      "PCEPILFE": {"observations": data}}}
+        m = derive.compute_forecast(bundle)["momentum"]
+        self.assertAlmostEqual(m["score"], 0.0, places=9)
+        self.assertEqual(m["label"], "横ばい")
+        self.assertFalse(m["deflation"])
+
+    def test_sahm_falls_back_when_official_value_is_old(self):
+        bundle = synthetic_bundle.build()
+        official = derive.compute_forecast(bundle)["labor"]
+        self.assertTrue(official["sahmOfficial"])
+        # 公式値の最新月が失業率より古い → 簡易計算（3ヶ月平均 − 12ヶ月の最小）
+        bundle["forecast_series"]["SAHMREALTIME"]["observations"].pop()
+        simple = derive.compute_forecast(bundle)["labor"]
+        self.assertFalse(simple["sahmOfficial"])
+        un = [o["value"] for o in bundle["series"]["UNRATE"]["observations"]]
+        self.assertAlmostEqual(simple["sahm"], sum(un[-3:]) / 3 - min(un[-12:]), places=9)
+
+    def test_nikkei_uses_credit_when_yen_is_missing(self):
+        bundle = synthetic_bundle.build()
+        del bundle["forecast_series"]["USDJPY"]
+        nk = derive.compute_forecast(bundle)["nikkei"]
+        self.assertTrue(nk["fxFallback"])
+        self.assertIn("credit", nk["c"])
+        self.assertNotIn("yen", nk["c"])
+        self.assertIsNone(nk["jpyLatest"])
+
+
+def ff_bundle(effr_date, effr, implied_by_month):
+    return {
+        "forecast_series": {"EFFR": {"observations": obs((effr_date, effr))}},
+        "ff_futures": {"as_of": "2026-12-04", "contracts": [
+            {"symbol": "ZQ", "month": m, "price": 100 - v, "implied": v}
+            for m, v in implied_by_month.items()]},
+    }
+
+
+class FFPathTest(unittest.TestCase):
+    IMPLIED = {"2026-12": 4.08, "2027-01": 4.13, "2027-02": 4.18, "2027-03": 4.20, "2027-04": 4.30}
+
+    def test_chain_of_two_meetings(self):
+        f = derive.compute_ff_path(ff_bundle("2026-12-03", 3.90, self.IMPLIED), "2026-12-07")
+        first, second = f["meetings"]
+        # 12/9 の会合: 翌月（1月）にも会合があるので、12月限から日数按分で解く
+        end1 = (31 * 4.08 - 9 * 3.90) / 22
+        self.assertEqual(first["date"], "2026-12-09")
+        self.assertAlmostEqual(first["rStart"], 3.90, places=9)
+        self.assertAlmostEqual(first["rEnd"], end1, places=9)
+        self.assertEqual([s["moves"] for s in first["scenarios"]], [1, 2])
+        self.assertAlmostEqual(first["scenarios"][1]["prob"], (end1 - 3.90) / 0.25 - 1, places=9)
+        # 1/27 の会合: 翌月（2月）に会合が無いので、2月限がそのまま会合後の金利。出発点は前の会合の結果
+        self.assertEqual(second["date"], "2027-01-27")
+        self.assertAlmostEqual(second["rStart"], end1, places=9)
+        self.assertAlmostEqual(second["rEnd"], 4.18, places=9)
+        self.assertEqual([s["moves"] for s in second["scenarios"]], [0, 1])
+        self.assertAlmostEqual(sum(s["prob"] for s in second["scenarios"]), 1.0, places=9)
+        # 12ヶ月の織り込みは最も先の限月と今の金利の差
+        self.assertAlmostEqual(f["delta12m"], (4.30 - 3.90) * 100, places=9)
+        self.assertEqual(f["dir"], "利上げ")
+        self.assertEqual([c["month"] for c in f["contracts"]], sorted(self.IMPLIED))
+
+    def test_meeting_not_yet_reflected_in_effr(self):
+        # 会合（12/9）は済んだが、FF金利の実績（12/9 まで）にはまだ出ていない → その分だけ出発点を進める
+        f = derive.compute_ff_path(ff_bundle("2026-12-09", 3.90, self.IMPLIED), "2026-12-10")
+        self.assertEqual(f["meetings"][0]["date"], "2027-01-27")
+        self.assertAlmostEqual(f["meetings"][0]["rStart"], (31 * 4.08 - 9 * 3.90) / 22, places=9)
+
+    def test_meeting_already_reflected_in_effr(self):
+        f = derive.compute_ff_path(ff_bundle("2026-12-10", 4.15, self.IMPLIED), "2026-12-11")
+        self.assertAlmostEqual(f["meetings"][0]["rStart"], 4.15, places=9)
+
+    def test_unsolvable_meeting_stops_the_chain(self):
+        # 12月限も1月限も無い → 12/9 は解けない。出発点が分からないので次の会合も出さない
+        f = derive.compute_ff_path(ff_bundle("2026-12-03", 3.90, {"2027-02": 4.18, "2027-03": 4.2}), "2026-12-07")
+        self.assertEqual(f["meetings"], [{"date": "2026-12-09", "scenarios": None},
+                                         {"date": "2027-01-27", "scenarios": None}])
+
+    def test_cut_and_hold(self):
+        cut = derive.compute_ff_path(ff_bundle("2026-12-03", 4.00, {"2026-12": 3.80, "2027-01": 3.70, "2027-02": 3.60}),
+                                     "2026-12-07")
+        self.assertEqual(cut["dir"], "利下げ")
+        self.assertTrue(all(s["moves"] < 0 for s in cut["meetings"][0]["scenarios"]))
+        hold = derive.compute_ff_path(ff_bundle("2026-12-03", 4.00, {"2026-12": 4.0, "2027-01": 4.0, "2027-02": 4.0}),
+                                      "2026-12-07")
+        self.assertEqual(hold["dir"], "据え置き")
+        self.assertEqual(hold["meetings"][0]["scenarios"], [{"moves": 0, "prob": 1.0}])
+
+    def test_no_data(self):
+        self.assertIsNone(derive.compute_ff_path({}, TODAY))
+        self.assertIsNone(derive.compute_ff_path({"ff_futures": {"contracts": []}}, TODAY))
+        self.assertIsNone(derive.compute_ff_path({"ff_futures": {"contracts": [{"month": "2026-12", "implied": 4.0}]}},
+                                                 TODAY))
+
+    def test_no_meeting_left_in_calendar(self):
+        f = derive.compute_ff_path(ff_bundle("2027-12-08", 4.0, {"2027-12": 4.0, "2028-01": 4.0}), "2027-12-09")
+        self.assertEqual(f["meetings"], [])
+
+
+def auction_rows(n, last_b2c, last_dealer):
+    rows = [{"date": f"2026-{m:02d}-10", "high_yield": 4.0 + 0.01 * m, "bid_to_cover": 2.5,
+             "dealer_pct": 10.0, "indirect_pct": 70.0, "amount_bn": 39.0, "reopening": True}
+            for m in range(12 - n, 12)]
+    rows[-1].update(bid_to_cover=last_b2c, dealer_pct=last_dealer)
+    return rows
+
+
+class AuctionTest(unittest.TestCase):
+    def test_score_and_label(self):
+        term = {"past": auction_rows(8, 2.4, 12.5), "latest_date": "2026-11-10",
+                "upcoming": [{"date": "2026-12-06", "amount_bn": 1.0}, {"date": "2026-12-08", "amount_bn": 39.0}]}
+        a = derive.compute_auction(term, "2026-12-07")
+        self.assertEqual(a["n"], 6)
+        self.assertAlmostEqual(a["avgB2c"], 2.5, places=9)
+        # 応札倍率 −0.1（±0.2でフル）→ −0.5、ディーラー +2.5pt（5ptでフル）→ −0.5
+        self.assertAlmostEqual(a["c"]["b2c"], -0.5, places=9)
+        self.assertAlmostEqual(a["c"]["dealer"], -0.5, places=9)
+        self.assertAlmostEqual(a["score"], -0.5, places=9)
+        self.assertEqual((a["label"], a["cls"]), ("需要 弱め", "bad"))
+        self.assertEqual(a["next"]["date"], "2026-12-08")   # 過ぎた予定は選ばない
+        self.assertFalse(a["outdated"])
+        self.assertEqual(a["last"]["date"], "2026-11-10")
+        self.assertEqual(a["prev"]["date"], "2026-10-10")
+
+    def test_strong_demand_has_no_color(self):
+        a = derive.compute_auction({"past": auction_rows(8, 2.7, 6.0)}, "2026-12-07")
+        self.assertAlmostEqual(a["score"], 0.9, places=9)
+        self.assertEqual((a["label"], a["cls"]), ("需要 強め", ""))
+        self.assertIsNone(a["next"])
+
+    def test_outdated_after_45_days(self):
+        term = {"past": auction_rows(8, 2.4, 12.5)}
+        self.assertFalse(derive.compute_auction(term, "2026-12-24")["outdated"])   # 44日
+        old = derive.compute_auction(term, "2026-12-25")                           # 45日
+        self.assertTrue(old["outdated"])
+        self.assertEqual((old["label"], old["cls"]), ("需要 弱め", ""))
+
+    def test_needs_two_auctions(self):
+        self.assertIsNone(derive.compute_auction(None, TODAY))
+        self.assertIsNone(derive.compute_auction({"past": auction_rows(1, 2.5, 10.0)}, TODAY))
+        two = derive.compute_auction({"past": auction_rows(2, 2.5, 10.0)}, TODAY)
+        self.assertEqual(two["n"], 1)
+
+
+class DailyStatsTest(unittest.TestCase):
+    def series(self, n=300):
+        return synthetic_bundle._daily("2025-10-01", "2026-12-04", lambda i: 3.0 + 0.001 * i)[-n:]
+
+    def test_month_ago_is_last_observation_30_days_before(self):
+        data = self.series()
+        s = derive.daily_stats({"observations": data})
+        self.assertEqual(s["last"]["date"], "2026-12-04")
+        self.assertEqual(s["mAgo"]["date"], "2026-11-04")   # 12/4 の30日前 = 11/4（水曜）
+        self.assertAlmostEqual(s["chg1m"], s["last"]["value"] - s["mAgo"]["value"], places=9)
+        self.assertFalse(s["stale"])
+
+    def test_one_year_range_uses_last_260_points(self):
+        data = self.series()
+        data[0]["value"] = 99.0   # 260点より前の値はレンジに入れない
+        s = derive.daily_stats({"observations": data, "stale": True})
+        self.assertEqual(s["hi"], data[-1]["value"])
+        self.assertEqual(s["lo"], data[-260]["value"])
+        self.assertTrue(s["stale"])
+
+    def test_too_short(self):
+        self.assertIsNone(derive.daily_stats({"observations": self.series(29)}))
+        self.assertIsNone(derive.daily_stats(None))
+
+    def test_real_yield_split_needs_same_day_nominal(self):
+        bundle = synthetic_bundle.build()
+        real = derive.compute_daily(bundle)["DFII10"]
+        nominal = bundle["forecast_series"]["DGS10"]["observations"][-1]["value"]
+        self.assertEqual(real["nominal"], nominal)
+        bundle["forecast_series"]["DGS10"]["observations"].pop()   # 同じ日の名目が無い
+        self.assertIsNone(derive.compute_daily(bundle)["DFII10"]["nominal"])
+
+
+class DeriveTest(unittest.TestCase):
+    def test_empty_bundle(self):
+        got = derive.derive({}, TODAY)
+        self.assertEqual(got["today"], TODAY)
+        self.assertEqual(got["params"], {"auctionAvgN": 6, "auctionStaleDays": 45})
+        self.assertTrue(all(v is None for v in got["forecast"].values()))
+        self.assertIsNone(got["ff_path"])
+        self.assertEqual(got["daily"], {"DFII10": None, "BAMLH0A0HYM2": None})
+        self.assertEqual(got["auctions"], {"10-Year": None, "30-Year": None})
+
+    def test_sections_can_be_null(self):
+        # 取得できなかった取得元は null で入る
+        bundle = synthetic_bundle.build()
+        bundle.update(nowcast=None, ff_futures=None, auctions=None)
+        got = derive.derive(bundle, TODAY)
+        self.assertIsNone(got["ff_path"])
+        self.assertEqual(got["auctions"], {"10-Year": None, "30-Year": None})
+        self.assertIsNotNone(got["forecast"]["policy"])
+
+    def test_broken_section_does_not_stop_the_others(self):
+        # 想定外の形のデータが1か所あっても、ほかの計算は続ける（data.json の更新を止めない）
+        bundle = synthetic_bundle.build()
+        bundle["auctions"]["terms"]["10-Year"]["past"][-1]["bid_to_cover"] = None
+        with mock.patch("builtins.print") as printed:
+            got = derive.derive(bundle, TODAY)
+        self.assertEqual(got["auctions"], {"10-Year": None, "30-Year": None})
+        self.assertIsNotNone(got["forecast"]["policy"])
+        self.assertIsNotNone(got["ff_path"])
+        self.assertIn("auctions", printed.call_args[0][0])
+
+    def test_today_defaults_to_utc_date(self):
+        got = derive.derive({})
+        self.assertRegex(got["today"], r"^\d{4}-\d{2}-\d{2}$")
+
+
+if __name__ == "__main__":
+    unittest.main()

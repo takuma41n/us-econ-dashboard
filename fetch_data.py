@@ -21,23 +21,48 @@ import urllib.error
 import urllib.parse
 import urllib.request
 
-FRED_URL = "https://api.stlouisfed.org/fred/series/observations"
+import derive
+
+FRED_URL ="https://api.stlouisfed.org/fred/series/observations"
 FRED_SERIES_RELEASE_URL = "https://api.stlouisfed.org/fred/series/release"
 FRED_RELEASE_DATES_URL = "https://api.stlouisfed.org/fred/release/dates"
 
-# (series_id, units, 遡り月数) — index.html の SERIES 定義と対応
-SERIES = [
-    ("PCEPILFE", "pc1", 30),
-    ("CPILFESL", "pc1", 30),
-    ("UNRATE", "lin", 30),
-    ("PAYEMS", "chg", 30),
-    ("ICSA", "lin", 14),
-    ("ECIWAG", "pc1", 42),
-    ("CES0500000003", "pc1", 30),
+# 実績カードの系列の定義。定義はここだけに置き、data.json の meta.series として
+# 画面（index.html）と通知（notify_update.py）にも渡す。
+#   name: カードの名前   short: 通知での短い名前   cat: 画面のセクション
+#   units: FRED の単位（pc1=前年比、lin=水準、chg=前月差）   months: 取得する月数
+#   freq: m=月次 w=週次 q=四半期   fmt: pct=% / man10=千人→万人 / man=件→万件
+#   goodWhenDown: 前回より下がったときに「良い（緑）」とするか。賃金系はインフレ圧力の
+#                 観点で下がるのが良い。雇用者数だけは増えるのが良い
+#   note: カードの補足
+SERIES_DEFS = [
+    {"id": "PCEPILFE", "name": "コアPCE", "short": "コアPCE", "cat": "インフレ動向",
+     "units": "pc1", "months": 30, "freq": "m", "fmt": "pct", "goodWhenDown": True,
+     "note": "前年比・食品/エネルギー除く"},
+    {"id": "CPILFESL", "name": "コアCPI", "short": "コアCPI", "cat": "インフレ動向",
+     "units": "pc1", "months": 30, "freq": "m", "fmt": "pct", "goodWhenDown": True,
+     "note": "前年比・食品/エネルギー除く"},
+    {"id": "UNRATE", "name": "失業率", "short": "失業率", "cat": "雇用状況",
+     "units": "lin", "months": 30, "freq": "m", "fmt": "pct", "goodWhenDown": True,
+     "note": ""},
+    {"id": "PAYEMS", "name": "非農業部門雇用者数", "short": "非農業雇用", "cat": "雇用状況",
+     "units": "chg", "months": 30, "freq": "m", "fmt": "man10", "goodWhenDown": False,
+     "note": "前月差"},
+    {"id": "ICSA", "name": "新規失業保険申請", "short": "新規失業保険申請", "cat": "雇用状況",
+     "units": "lin", "months": 14, "freq": "w", "fmt": "man", "goodWhenDown": True,
+     "note": "週次"},
+    {"id": "ECIWAG", "name": "雇用コスト指数（賃金）", "short": "ECI賃金", "cat": "賃金インフレ",
+     "units": "pc1", "months": 42, "freq": "q", "fmt": "pct", "goodWhenDown": True,
+     "note": "前年比・四半期"},
+    {"id": "CES0500000003", "name": "平均時給（民間）", "short": "平均時給", "cat": "賃金インフレ",
+     "units": "pc1", "months": 30, "freq": "m", "fmt": "pct", "goodWhenDown": True,
+     "note": "前年比"},
 ]
 
+# (series_id, units, 遡り月数)
+SERIES = [(d["id"], d["units"], d["months"]) for d in SERIES_DEFS]
+
 # 予測セクション用の系列（カード表示なし・リリース日不要）
-# index.html の FORECAST_SERIES 定義と対応
 FORECAST_SERIES = [
     ("PCEPILFE", "lin", 30),      # コアPCE指数水準 → 3m/6m年率換算
     ("CPILFESL", "lin", 30),      # コアCPI指数水準 → 同上
@@ -91,10 +116,10 @@ FF_MONTH_CODES = "FGHJKMNQUVXZ"  # 限月コード: F=1月 … Z=12月
 TREASURYDIRECT_URL = "https://www.treasurydirect.gov/TA_WS/securities"
 AUCTIONS_URL = ("https://api.fiscaldata.treasury.gov/services/api/fiscal_service/"
                 "v1/accounting/od/auctions_query")
-AUCTION_TERMS = ("10-Year", "30-Year")  # 当初の年限（リオープンも同じ値）
+AUCTION_TERMS = derive.AUCTION_TERMS  # 当初の年限（リオープンも同じ値）
 # 10年債・30年債は毎月入札がある。最新の結果がこれより古ければ取得元の停止を疑う
-# （index.html の AUCTION_STALE_DAYS と対応）
-AUCTION_STALE_DAYS = 45
+# （画面の「データ古い」と同じ基準。定義は derive.py）
+AUCTION_STALE_DAYS = derive.AUCTION_STALE_DAYS
 
 # 取得1件あたりの試行回数の上限（初回を含む）。serve.py は画面を待たせないよう減らす
 DEFAULT_RETRIES = 4
@@ -626,8 +651,11 @@ def _fetch_series(api_key, series_id, units, months_back, prev_group, tag=""):
     return carried
 
 
-def build_bundle(api_key, prev=None):
+def build_bundle(api_key, prev=None, today=None):
     """全データを取得して data.json の中身（dict）を作る。
+
+    最後に derive.py でスコアや判定を計算して "derived" に入れる（画面は表示するだけ）。
+    today（YYYY-MM-DD）は、その計算で「今日」とする日付。省略すると UTC の今日。
 
     prev は前回の data.json（load_prev の返り値）。再試行しても取れなかった系列・
     取得元は、前回の値を stale=True 付きで引き継ぐ（画面に「キャッシュ」と出る）。
@@ -756,6 +784,20 @@ def build_bundle(api_key, prev=None):
         print(f"  [auctions] {reason} → {'前回分を引き継ぎ' if auctions else 'カードは縮退表示'}")
     bundle["auctions"] = auctions
 
+    return add_derived(bundle, today)
+
+
+def add_derived(bundle, today=None):
+    """bundle に、系列の定義（meta）と計算結果（derived）を入れて返す。
+
+    スコア・判定・会合ごとの確率などの計算は derive.py が行う（画面は表示するだけ）。
+    保存済みの data.json に対しても使える（--rederive。取得はしない）。
+    """
+    bundle["meta"] = {"series": SERIES_DEFS}
+    bundle["derived"] = derive.derive(bundle, today)
+    missing = [k for k, v in bundle["derived"]["forecast"].items() if v is None]
+    if missing:
+        print(f"  [derive] 材料が足りず計算できなかったもの: {', '.join(missing)}")
     return bundle
 
 
@@ -774,13 +816,26 @@ def main():
     ap.add_argument("--out", default="data.json")
     ap.add_argument("--prev", default=None,
                     help="前回の data.json。取得できなかった系列・取得元の引き継ぎ用")
+    ap.add_argument("--today", default=None, metavar="YYYY-MM-DD",
+                    help="スコアや FOMC の確率の計算で「今日」とする日付（省略時は UTC の今日）")
+    ap.add_argument("--rederive", default=None, metavar="DATA_JSON",
+                    help="取得はせず、保存済みの data.json の計算結果（derived）と"
+                         "系列の定義（meta）だけを作り直して --out に書く")
     args = ap.parse_args()
+    if args.today:
+        try:
+            datetime.date.fromisoformat(args.today)
+        except ValueError:
+            sys.exit("--today は YYYY-MM-DD の形で指定してください")
 
-    api_key = load_api_key()
-    if not api_key:
-        sys.exit("FRED_API_KEY が設定されていません")
-
-    bundle = build_bundle(api_key, load_prev(args.prev))
+    if args.rederive:
+        with open(args.rederive, encoding="utf-8") as f:
+            bundle = add_derived(json.load(f), args.today)
+    else:
+        api_key = load_api_key()
+        if not api_key:
+            sys.exit("FRED_API_KEY が設定されていません")
+        bundle = build_bundle(api_key, load_prev(args.prev), args.today)
 
     out_dir = os.path.dirname(args.out)
     if out_dir:

@@ -1,0 +1,1194 @@
+{
+ "2026-12-07": {
+  "auctions": {
+   "10-Year": {
+    "avgB2c": 2.5383333333333336,
+    "avgDealer": 9.1,
+    "avgIndirect": 67.18333333333334,
+    "c": {
+     "b2c": -0.8416666666666672,
+     "dealer": -0.3
+    },
+    "last": {
+     "amount_bn": 42,
+     "bid_to_cover": 2.37,
+     "coupon": 4.3,
+     "date": "2026-11-10",
+     "dealer_pct": 10.6,
+     "direct_pct": 19.7,
+     "high_yield": 4.578,
+     "indirect_pct": 68.1,
+     "reopening": false
+    },
+    "latestDate": "2026-11-10",
+    "n": 6,
+    "next": {
+     "amount_bn": 39,
+     "date": "2026-12-08",
+     "reopening": true
+    },
+    "outdated": false,
+    "prev": {
+     "amount_bn": 39,
+     "bid_to_cover": 2.48,
+     "coupon": 4.3,
+     "date": "2026-10-12",
+     "dealer_pct": 10.5,
+     "direct_pct": 19,
+     "high_yield": 4.56,
+     "indirect_pct": 66.1,
+     "reopening": true
+    },
+    "score": -0.5708333333333336
+   },
+   "30-Year": {
+    "avgB2c": 2.5383333333333336,
+    "avgDealer": 9.1,
+    "avgIndirect": 67.18333333333334,
+    "c": {
+     "b2c": -0.8416666666666672,
+     "dealer": -0.3
+    },
+    "last": {
+     "amount_bn": 42,
+     "bid_to_cover": 2.37,
+     "coupon": 4.7,
+     "date": "2026-11-10",
+     "dealer_pct": 10.6,
+     "direct_pct": 19.7,
+     "high_yield": 4.978,
+     "indirect_pct": 68.1,
+     "reopening": false
+    },
+    "latestDate": "2026-11-10",
+    "n": 6,
+    "next": {
+     "amount_bn": 22,
+     "date": "2026-12-10",
+     "reopening": true
+    },
+    "outdated": false,
+    "prev": {
+     "amount_bn": 39,
+     "bid_to_cover": 2.48,
+     "coupon": 4.7,
+     "date": "2026-10-12",
+     "dealer_pct": 10.5,
+     "direct_pct": 19,
+     "high_yield": 4.96,
+     "indirect_pct": 66.1,
+     "reopening": true
+    },
+    "score": -0.5708333333333336
+   }
+  },
+  "daily": {
+   "BAMLH0A0HYM2": {
+    "chg1m": 0.2298,
+    "hi": 3.5515,
+    "last": {
+     "date": "2026-12-04",
+     "value": 3.5057
+    },
+    "lo": 2.8495,
+    "mAgo": {
+     "date": "2026-11-04",
+     "value": 3.2759
+    },
+    "stale": false
+   },
+   "DFII10": {
+    "chg1m": 0.023800000000000043,
+    "hi": 2.5914,
+    "last": {
+     "date": "2026-12-04",
+     "value": 2.1779
+    },
+    "lo": 2.1541,
+    "mAgo": {
+     "date": "2026-11-04",
+     "value": 2.1541
+    },
+    "stale": false
+   }
+  },
+  "ff_path": {
+   "asOf": "2026-12-04",
+   "contracts": [
+    {
+     "implied": 4.08,
+     "month": "2026-12",
+     "price": 95.92,
+     "symbol": "ZQZ26.CBT"
+    },
+    {
+     "implied": 4.1328,
+     "month": "2027-01",
+     "price": 95.8672,
+     "symbol": "ZQF27.CBT"
+    },
+    {
+     "implied": 4.1812,
+     "month": "2027-02",
+     "price": 95.8188,
+     "symbol": "ZQG27.CBT"
+    },
+    {
+     "implied": 4.2252,
+     "month": "2027-03",
+     "price": 95.7748,
+     "symbol": "ZQH27.CBT"
+    },
+    {
+     "implied": 4.2648,
+     "month": "2027-04",
+     "price": 95.7352,
+     "symbol": "ZQJ27.CBT"
+    },
+    {
+     "implied": 4.3,
+     "month": "2027-05",
+     "price": 95.7,
+     "symbol": "ZQK27.CBT"
+    },
+    {
+     "implied": 4.3308,
+     "month": "2027-06",
+     "price": 95.6692,
+     "symbol": "ZQM27.CBT"
+    },
+    {
+     "implied": 4.3572,
+     "month": "2027-07",
+     "price": 95.6428,
+     "symbol": "ZQN27.CBT"
+    },
+    {
+     "implied": 4.3792,
+     "month": "2027-08",
+     "price": 95.6208,
+     "symbol": "ZQQ27.CBT"
+    },
+    {
+     "implied": 4.3968,
+     "month": "2027-09",
+     "price": 95.6032,
+     "symbol": "ZQU27.CBT"
+    },
+    {
+     "implied": 4.41,
+     "month": "2027-10",
+     "price": 95.59,
+     "symbol": "ZQV27.CBT"
+    },
+    {
+     "implied": 4.4188,
+     "month": "2027-11",
+     "price": 95.5812,
+     "symbol": "ZQX27.CBT"
+    },
+    {
+     "implied": 4.4232,
+     "month": "2027-12",
+     "price": 95.5768,
+     "symbol": "ZQZ27.CBT"
+    }
+   ],
+   "delta12m": 52.319999999999965,
+   "effr": 3.9,
+   "meetings": [
+    {
+     "date": "2026-12-09",
+     "diffBp": 25.363636363636346,
+     "rEnd": 4.153636363636363,
+     "rStart": 3.9,
+     "scenarios": [
+      {
+       "moves": 1,
+       "prob": 0.9854545454545462
+      },
+      {
+       "moves": 2,
+       "prob": 0.014545454545453751
+      }
+     ]
+    },
+    {
+     "date": "2027-01-27",
+     "diffBp": 2.7563636363636235,
+     "rEnd": 4.1812,
+     "rStart": 4.153636363636363,
+     "scenarios": [
+      {
+       "moves": 0,
+       "prob": 0.8897454545454551
+      },
+      {
+       "moves": 1,
+       "prob": 0.11025454545454494
+      }
+     ]
+    }
+   ],
+   "moves": 2.0927999999999987,
+   "points": [
+    {
+     "date": "2026-12-01",
+     "value": 4.08
+    },
+    {
+     "date": "2027-01-01",
+     "value": 4.1328
+    },
+    {
+     "date": "2027-02-01",
+     "value": 4.1812
+    },
+    {
+     "date": "2027-03-01",
+     "value": 4.2252
+    },
+    {
+     "date": "2027-04-01",
+     "value": 4.2648
+    },
+    {
+     "date": "2027-05-01",
+     "value": 4.3
+    },
+    {
+     "date": "2027-06-01",
+     "value": 4.3308
+    },
+    {
+     "date": "2027-07-01",
+     "value": 4.3572
+    },
+    {
+     "date": "2027-08-01",
+     "value": 4.3792
+    },
+    {
+     "date": "2027-09-01",
+     "value": 4.3968
+    },
+    {
+     "date": "2027-10-01",
+     "value": 4.41
+    },
+    {
+     "date": "2027-11-01",
+     "value": 4.4188
+    },
+    {
+     "date": "2027-12-01",
+     "value": 4.4232
+    }
+   ],
+   "stale": false
+  },
+  "forecast": {
+   "labor": {
+    "c": {
+     "claims": -0.06439009362189108,
+     "payroll": -0.3599281666666668,
+     "sahm": 0.7924
+    },
+    "ic26": 217104.88461538457,
+    "ic4": 218502.825,
+    "icPct": 0.6439009362189108,
+    "p12": 112.93841666666668,
+    "p3": 76.9456,
+    "sahm": 0.0519,
+    "sahmOfficial": true,
+    "score": 7.443170524676593
+   },
+   "market": {
+    "c": {
+     "credit": 0.49715,
+     "drawdown": 0.9019143778975516,
+     "momentum": 0.21502427269510793,
+     "vix": 0.4331299999999999
+    },
+    "ddPct": -0.9808562210244842,
+    "hi52": 5815.8371,
+    "hyoas": 3.5057,
+    "ma125": 5661.404941599997,
+    "momPct": 1.7201941815608635,
+    "price": 5758.7921,
+    "score": 47.42591573880427,
+    "vix": 17.6687
+   },
+   "momentum": {
+    "cpi": {
+     "ann3": 2.6592313624031583,
+     "ann6": 2.9359329494990316,
+     "approx": {
+      "ann3": false,
+      "ann6": false,
+      "yoy": false
+     },
+     "yoy": 2.9330773647519237
+    },
+    "deflation": false,
+    "pce": {
+     "ann3": 2.3280906552305414,
+     "ann6": 2.5327882300963056,
+     "approx": {
+      "ann3": false,
+      "ann6": false,
+      "yoy": false
+     },
+     "yoy": 2.5308585332822986
+    },
+    "score": -0.23830694020026133
+   },
+   "nikkei": {
+    "c": {
+     "drawdown": 0.6837429035662099,
+     "momentum": -0.08522120903890817,
+     "rvol": 1,
+     "vix": 0.4331299999999999,
+     "yen": 0.1257192022004583
+    },
+    "ddPct": -3.79508515720548,
+    "fxFallback": false,
+    "fxPct": 0.5028768088018332,
+    "hyoas": 3.5057,
+    "jpyLatest": 151.2709,
+    "momPct": -0.8522120903890817,
+    "price": 41741.3847,
+    "rv": 2.111347948427896,
+    "score": 35.12955584416611,
+    "vix": 17.6687
+   },
+   "policy": {
+    "effr": 3.9,
+    "exp1": 2.95,
+    "expGap": 0.9500000000000002,
+    "istar": 3.685587799923448,
+    "mkt": 0.0697000000000001,
+    "nrou": 4.3,
+    "pi": 2.5308585332822986,
+    "score": 16.570422665135634,
+    "taylorGap": -0.21441220007655204,
+    "unrate": 3.9107
+   },
+   "wage": {
+    "ahe": {
+     "ann3": 3.5808823648992627,
+     "ann6": 3.7575632841900797,
+     "approx": {
+      "ann3": false,
+      "ann6": false,
+      "yoy": false
+     },
+     "yoy": 3.7344578261010897
+    },
+    "aheScore": -0.15357546120182697,
+    "eci": {
+     "annQ": 3.535969105014991,
+     "approx": {
+      "annQ": false,
+      "yoy": false
+     },
+     "yoy": 3.53605734634439
+    },
+    "eciScore": -8.824132939899698e-05,
+    "score": -0.07683185126561298
+   }
+  }
+ },
+ "2026-12-10": {
+  "auctions": {
+   "10-Year": {
+    "avgB2c": 2.5383333333333336,
+    "avgDealer": 9.1,
+    "avgIndirect": 67.18333333333334,
+    "c": {
+     "b2c": -0.8416666666666672,
+     "dealer": -0.3
+    },
+    "last": {
+     "amount_bn": 42,
+     "bid_to_cover": 2.37,
+     "coupon": 4.3,
+     "date": "2026-11-10",
+     "dealer_pct": 10.6,
+     "direct_pct": 19.7,
+     "high_yield": 4.578,
+     "indirect_pct": 68.1,
+     "reopening": false
+    },
+    "latestDate": "2026-11-10",
+    "n": 6,
+    "next": {
+     "amount_bn": null,
+     "date": "2027-01-12",
+     "reopening": true
+    },
+    "outdated": false,
+    "prev": {
+     "amount_bn": 39,
+     "bid_to_cover": 2.48,
+     "coupon": 4.3,
+     "date": "2026-10-12",
+     "dealer_pct": 10.5,
+     "direct_pct": 19,
+     "high_yield": 4.56,
+     "indirect_pct": 66.1,
+     "reopening": true
+    },
+    "score": -0.5708333333333336
+   },
+   "30-Year": {
+    "avgB2c": 2.5383333333333336,
+    "avgDealer": 9.1,
+    "avgIndirect": 67.18333333333334,
+    "c": {
+     "b2c": -0.8416666666666672,
+     "dealer": -0.3
+    },
+    "last": {
+     "amount_bn": 42,
+     "bid_to_cover": 2.37,
+     "coupon": 4.7,
+     "date": "2026-11-10",
+     "dealer_pct": 10.6,
+     "direct_pct": 19.7,
+     "high_yield": 4.978,
+     "indirect_pct": 68.1,
+     "reopening": false
+    },
+    "latestDate": "2026-11-10",
+    "n": 6,
+    "next": {
+     "amount_bn": 22,
+     "date": "2026-12-10",
+     "reopening": true
+    },
+    "outdated": false,
+    "prev": {
+     "amount_bn": 39,
+     "bid_to_cover": 2.48,
+     "coupon": 4.7,
+     "date": "2026-10-12",
+     "dealer_pct": 10.5,
+     "direct_pct": 19,
+     "high_yield": 4.96,
+     "indirect_pct": 66.1,
+     "reopening": true
+    },
+    "score": -0.5708333333333336
+   }
+  },
+  "daily": {
+   "BAMLH0A0HYM2": {
+    "chg1m": 0.2298,
+    "hi": 3.5515,
+    "last": {
+     "date": "2026-12-04",
+     "value": 3.5057
+    },
+    "lo": 2.8495,
+    "mAgo": {
+     "date": "2026-11-04",
+     "value": 3.2759
+    },
+    "stale": false
+   },
+   "DFII10": {
+    "chg1m": 0.023800000000000043,
+    "hi": 2.5914,
+    "last": {
+     "date": "2026-12-04",
+     "value": 2.1779
+    },
+    "lo": 2.1541,
+    "mAgo": {
+     "date": "2026-11-04",
+     "value": 2.1541
+    },
+    "stale": false
+   }
+  },
+  "ff_path": {
+   "asOf": "2026-12-04",
+   "contracts": [
+    {
+     "implied": 4.08,
+     "month": "2026-12",
+     "price": 95.92,
+     "symbol": "ZQZ26.CBT"
+    },
+    {
+     "implied": 4.1328,
+     "month": "2027-01",
+     "price": 95.8672,
+     "symbol": "ZQF27.CBT"
+    },
+    {
+     "implied": 4.1812,
+     "month": "2027-02",
+     "price": 95.8188,
+     "symbol": "ZQG27.CBT"
+    },
+    {
+     "implied": 4.2252,
+     "month": "2027-03",
+     "price": 95.7748,
+     "symbol": "ZQH27.CBT"
+    },
+    {
+     "implied": 4.2648,
+     "month": "2027-04",
+     "price": 95.7352,
+     "symbol": "ZQJ27.CBT"
+    },
+    {
+     "implied": 4.3,
+     "month": "2027-05",
+     "price": 95.7,
+     "symbol": "ZQK27.CBT"
+    },
+    {
+     "implied": 4.3308,
+     "month": "2027-06",
+     "price": 95.6692,
+     "symbol": "ZQM27.CBT"
+    },
+    {
+     "implied": 4.3572,
+     "month": "2027-07",
+     "price": 95.6428,
+     "symbol": "ZQN27.CBT"
+    },
+    {
+     "implied": 4.3792,
+     "month": "2027-08",
+     "price": 95.6208,
+     "symbol": "ZQQ27.CBT"
+    },
+    {
+     "implied": 4.3968,
+     "month": "2027-09",
+     "price": 95.6032,
+     "symbol": "ZQU27.CBT"
+    },
+    {
+     "implied": 4.41,
+     "month": "2027-10",
+     "price": 95.59,
+     "symbol": "ZQV27.CBT"
+    },
+    {
+     "implied": 4.4188,
+     "month": "2027-11",
+     "price": 95.5812,
+     "symbol": "ZQX27.CBT"
+    },
+    {
+     "implied": 4.4232,
+     "month": "2027-12",
+     "price": 95.5768,
+     "symbol": "ZQZ27.CBT"
+    }
+   ],
+   "delta12m": 52.319999999999965,
+   "effr": 3.9,
+   "meetings": [
+    {
+     "date": "2027-01-27",
+     "diffBp": 2.7563636363636235,
+     "rEnd": 4.1812,
+     "rStart": 4.153636363636363,
+     "scenarios": [
+      {
+       "moves": 0,
+       "prob": 0.8897454545454551
+      },
+      {
+       "moves": 1,
+       "prob": 0.11025454545454494
+      }
+     ]
+    },
+    {
+     "date": "2027-03-17",
+     "diffBp": 9.742857142857186,
+     "rEnd": 4.2786285714285714,
+     "rStart": 4.1812,
+     "scenarios": [
+      {
+       "moves": 0,
+       "prob": 0.6102857142857125
+      },
+      {
+       "moves": 1,
+       "prob": 0.38971428571428746
+      }
+     ]
+    }
+   ],
+   "moves": 2.0927999999999987,
+   "points": [
+    {
+     "date": "2026-12-01",
+     "value": 4.08
+    },
+    {
+     "date": "2027-01-01",
+     "value": 4.1328
+    },
+    {
+     "date": "2027-02-01",
+     "value": 4.1812
+    },
+    {
+     "date": "2027-03-01",
+     "value": 4.2252
+    },
+    {
+     "date": "2027-04-01",
+     "value": 4.2648
+    },
+    {
+     "date": "2027-05-01",
+     "value": 4.3
+    },
+    {
+     "date": "2027-06-01",
+     "value": 4.3308
+    },
+    {
+     "date": "2027-07-01",
+     "value": 4.3572
+    },
+    {
+     "date": "2027-08-01",
+     "value": 4.3792
+    },
+    {
+     "date": "2027-09-01",
+     "value": 4.3968
+    },
+    {
+     "date": "2027-10-01",
+     "value": 4.41
+    },
+    {
+     "date": "2027-11-01",
+     "value": 4.4188
+    },
+    {
+     "date": "2027-12-01",
+     "value": 4.4232
+    }
+   ],
+   "stale": false
+  },
+  "forecast": {
+   "labor": {
+    "c": {
+     "claims": -0.06439009362189108,
+     "payroll": -0.3599281666666668,
+     "sahm": 0.7924
+    },
+    "ic26": 217104.88461538457,
+    "ic4": 218502.825,
+    "icPct": 0.6439009362189108,
+    "p12": 112.93841666666668,
+    "p3": 76.9456,
+    "sahm": 0.0519,
+    "sahmOfficial": true,
+    "score": 7.443170524676593
+   },
+   "market": {
+    "c": {
+     "credit": 0.49715,
+     "drawdown": 0.9019143778975516,
+     "momentum": 0.21502427269510793,
+     "vix": 0.4331299999999999
+    },
+    "ddPct": -0.9808562210244842,
+    "hi52": 5815.8371,
+    "hyoas": 3.5057,
+    "ma125": 5661.404941599997,
+    "momPct": 1.7201941815608635,
+    "price": 5758.7921,
+    "score": 47.42591573880427,
+    "vix": 17.6687
+   },
+   "momentum": {
+    "cpi": {
+     "ann3": 2.6592313624031583,
+     "ann6": 2.9359329494990316,
+     "approx": {
+      "ann3": false,
+      "ann6": false,
+      "yoy": false
+     },
+     "yoy": 2.9330773647519237
+    },
+    "deflation": false,
+    "pce": {
+     "ann3": 2.3280906552305414,
+     "ann6": 2.5327882300963056,
+     "approx": {
+      "ann3": false,
+      "ann6": false,
+      "yoy": false
+     },
+     "yoy": 2.5308585332822986
+    },
+    "score": -0.23830694020026133
+   },
+   "nikkei": {
+    "c": {
+     "drawdown": 0.6837429035662099,
+     "momentum": -0.08522120903890817,
+     "rvol": 1,
+     "vix": 0.4331299999999999,
+     "yen": 0.1257192022004583
+    },
+    "ddPct": -3.79508515720548,
+    "fxFallback": false,
+    "fxPct": 0.5028768088018332,
+    "hyoas": 3.5057,
+    "jpyLatest": 151.2709,
+    "momPct": -0.8522120903890817,
+    "price": 41741.3847,
+    "rv": 2.111347948427896,
+    "score": 35.12955584416611,
+    "vix": 17.6687
+   },
+   "policy": {
+    "effr": 3.9,
+    "exp1": 2.95,
+    "expGap": 0.9500000000000002,
+    "istar": 3.685587799923448,
+    "mkt": 0.0697000000000001,
+    "nrou": 4.3,
+    "pi": 2.5308585332822986,
+    "score": 16.570422665135634,
+    "taylorGap": -0.21441220007655204,
+    "unrate": 3.9107
+   },
+   "wage": {
+    "ahe": {
+     "ann3": 3.5808823648992627,
+     "ann6": 3.7575632841900797,
+     "approx": {
+      "ann3": false,
+      "ann6": false,
+      "yoy": false
+     },
+     "yoy": 3.7344578261010897
+    },
+    "aheScore": -0.15357546120182697,
+    "eci": {
+     "annQ": 3.535969105014991,
+     "approx": {
+      "annQ": false,
+      "yoy": false
+     },
+     "yoy": 3.53605734634439
+    },
+    "eciScore": -8.824132939899698e-05,
+    "score": -0.07683185126561298
+   }
+  }
+ },
+ "2027-02-01": {
+  "auctions": {
+   "10-Year": {
+    "avgB2c": 2.5383333333333336,
+    "avgDealer": 9.1,
+    "avgIndirect": 67.18333333333334,
+    "c": {
+     "b2c": -0.8416666666666672,
+     "dealer": -0.3
+    },
+    "last": {
+     "amount_bn": 42,
+     "bid_to_cover": 2.37,
+     "coupon": 4.3,
+     "date": "2026-11-10",
+     "dealer_pct": 10.6,
+     "direct_pct": 19.7,
+     "high_yield": 4.578,
+     "indirect_pct": 68.1,
+     "reopening": false
+    },
+    "latestDate": "2026-11-10",
+    "n": 6,
+    "next": null,
+    "outdated": true,
+    "prev": {
+     "amount_bn": 39,
+     "bid_to_cover": 2.48,
+     "coupon": 4.3,
+     "date": "2026-10-12",
+     "dealer_pct": 10.5,
+     "direct_pct": 19,
+     "high_yield": 4.56,
+     "indirect_pct": 66.1,
+     "reopening": true
+    },
+    "score": -0.5708333333333336
+   },
+   "30-Year": {
+    "avgB2c": 2.5383333333333336,
+    "avgDealer": 9.1,
+    "avgIndirect": 67.18333333333334,
+    "c": {
+     "b2c": -0.8416666666666672,
+     "dealer": -0.3
+    },
+    "last": {
+     "amount_bn": 42,
+     "bid_to_cover": 2.37,
+     "coupon": 4.7,
+     "date": "2026-11-10",
+     "dealer_pct": 10.6,
+     "direct_pct": 19.7,
+     "high_yield": 4.978,
+     "indirect_pct": 68.1,
+     "reopening": false
+    },
+    "latestDate": "2026-11-10",
+    "n": 6,
+    "next": null,
+    "outdated": true,
+    "prev": {
+     "amount_bn": 39,
+     "bid_to_cover": 2.48,
+     "coupon": 4.7,
+     "date": "2026-10-12",
+     "dealer_pct": 10.5,
+     "direct_pct": 19,
+     "high_yield": 4.96,
+     "indirect_pct": 66.1,
+     "reopening": true
+    },
+    "score": -0.5708333333333336
+   }
+  },
+  "daily": {
+   "BAMLH0A0HYM2": {
+    "chg1m": 0.2298,
+    "hi": 3.5515,
+    "last": {
+     "date": "2026-12-04",
+     "value": 3.5057
+    },
+    "lo": 2.8495,
+    "mAgo": {
+     "date": "2026-11-04",
+     "value": 3.2759
+    },
+    "stale": false
+   },
+   "DFII10": {
+    "chg1m": 0.023800000000000043,
+    "hi": 2.5914,
+    "last": {
+     "date": "2026-12-04",
+     "value": 2.1779
+    },
+    "lo": 2.1541,
+    "mAgo": {
+     "date": "2026-11-04",
+     "value": 2.1541
+    },
+    "stale": false
+   }
+  },
+  "ff_path": {
+   "asOf": "2026-12-04",
+   "contracts": [
+    {
+     "implied": 4.08,
+     "month": "2026-12",
+     "price": 95.92,
+     "symbol": "ZQZ26.CBT"
+    },
+    {
+     "implied": 4.1328,
+     "month": "2027-01",
+     "price": 95.8672,
+     "symbol": "ZQF27.CBT"
+    },
+    {
+     "implied": 4.1812,
+     "month": "2027-02",
+     "price": 95.8188,
+     "symbol": "ZQG27.CBT"
+    },
+    {
+     "implied": 4.2252,
+     "month": "2027-03",
+     "price": 95.7748,
+     "symbol": "ZQH27.CBT"
+    },
+    {
+     "implied": 4.2648,
+     "month": "2027-04",
+     "price": 95.7352,
+     "symbol": "ZQJ27.CBT"
+    },
+    {
+     "implied": 4.3,
+     "month": "2027-05",
+     "price": 95.7,
+     "symbol": "ZQK27.CBT"
+    },
+    {
+     "implied": 4.3308,
+     "month": "2027-06",
+     "price": 95.6692,
+     "symbol": "ZQM27.CBT"
+    },
+    {
+     "implied": 4.3572,
+     "month": "2027-07",
+     "price": 95.6428,
+     "symbol": "ZQN27.CBT"
+    },
+    {
+     "implied": 4.3792,
+     "month": "2027-08",
+     "price": 95.6208,
+     "symbol": "ZQQ27.CBT"
+    },
+    {
+     "implied": 4.3968,
+     "month": "2027-09",
+     "price": 95.6032,
+     "symbol": "ZQU27.CBT"
+    },
+    {
+     "implied": 4.41,
+     "month": "2027-10",
+     "price": 95.59,
+     "symbol": "ZQV27.CBT"
+    },
+    {
+     "implied": 4.4188,
+     "month": "2027-11",
+     "price": 95.5812,
+     "symbol": "ZQX27.CBT"
+    },
+    {
+     "implied": 4.4232,
+     "month": "2027-12",
+     "price": 95.5768,
+     "symbol": "ZQZ27.CBT"
+    }
+   ],
+   "delta12m": 52.319999999999965,
+   "effr": 3.9,
+   "meetings": [
+    {
+     "date": "2027-03-17",
+     "diffBp": 9.742857142857186,
+     "rEnd": 4.2786285714285714,
+     "rStart": 4.1812,
+     "scenarios": [
+      {
+       "moves": 0,
+       "prob": 0.6102857142857125
+      },
+      {
+       "moves": 1,
+       "prob": 0.38971428571428746
+      }
+     ]
+    },
+    {
+     "date": "2027-04-28",
+     "diffBp": 2.1371428571428375,
+     "rEnd": 4.3,
+     "rStart": 4.2786285714285714,
+     "scenarios": [
+      {
+       "moves": 0,
+       "prob": 0.9145142857142865
+      },
+      {
+       "moves": 1,
+       "prob": 0.0854857142857135
+      }
+     ]
+    }
+   ],
+   "moves": 2.0927999999999987,
+   "points": [
+    {
+     "date": "2026-12-01",
+     "value": 4.08
+    },
+    {
+     "date": "2027-01-01",
+     "value": 4.1328
+    },
+    {
+     "date": "2027-02-01",
+     "value": 4.1812
+    },
+    {
+     "date": "2027-03-01",
+     "value": 4.2252
+    },
+    {
+     "date": "2027-04-01",
+     "value": 4.2648
+    },
+    {
+     "date": "2027-05-01",
+     "value": 4.3
+    },
+    {
+     "date": "2027-06-01",
+     "value": 4.3308
+    },
+    {
+     "date": "2027-07-01",
+     "value": 4.3572
+    },
+    {
+     "date": "2027-08-01",
+     "value": 4.3792
+    },
+    {
+     "date": "2027-09-01",
+     "value": 4.3968
+    },
+    {
+     "date": "2027-10-01",
+     "value": 4.41
+    },
+    {
+     "date": "2027-11-01",
+     "value": 4.4188
+    },
+    {
+     "date": "2027-12-01",
+     "value": 4.4232
+    }
+   ],
+   "stale": false
+  },
+  "forecast": {
+   "labor": {
+    "c": {
+     "claims": -0.06439009362189108,
+     "payroll": -0.3599281666666668,
+     "sahm": 0.7924
+    },
+    "ic26": 217104.88461538457,
+    "ic4": 218502.825,
+    "icPct": 0.6439009362189108,
+    "p12": 112.93841666666668,
+    "p3": 76.9456,
+    "sahm": 0.0519,
+    "sahmOfficial": true,
+    "score": 7.443170524676593
+   },
+   "market": {
+    "c": {
+     "credit": 0.49715,
+     "drawdown": 0.9019143778975516,
+     "momentum": 0.21502427269510793,
+     "vix": 0.4331299999999999
+    },
+    "ddPct": -0.9808562210244842,
+    "hi52": 5815.8371,
+    "hyoas": 3.5057,
+    "ma125": 5661.404941599997,
+    "momPct": 1.7201941815608635,
+    "price": 5758.7921,
+    "score": 47.42591573880427,
+    "vix": 17.6687
+   },
+   "momentum": {
+    "cpi": {
+     "ann3": 2.6592313624031583,
+     "ann6": 2.9359329494990316,
+     "approx": {
+      "ann3": false,
+      "ann6": false,
+      "yoy": false
+     },
+     "yoy": 2.9330773647519237
+    },
+    "deflation": false,
+    "pce": {
+     "ann3": 2.3280906552305414,
+     "ann6": 2.5327882300963056,
+     "approx": {
+      "ann3": false,
+      "ann6": false,
+      "yoy": false
+     },
+     "yoy": 2.5308585332822986
+    },
+    "score": -0.23830694020026133
+   },
+   "nikkei": {
+    "c": {
+     "drawdown": 0.6837429035662099,
+     "momentum": -0.08522120903890817,
+     "rvol": 1,
+     "vix": 0.4331299999999999,
+     "yen": 0.1257192022004583
+    },
+    "ddPct": -3.79508515720548,
+    "fxFallback": false,
+    "fxPct": 0.5028768088018332,
+    "hyoas": 3.5057,
+    "jpyLatest": 151.2709,
+    "momPct": -0.8522120903890817,
+    "price": 41741.3847,
+    "rv": 2.111347948427896,
+    "score": 35.12955584416611,
+    "vix": 17.6687
+   },
+   "policy": {
+    "effr": 3.9,
+    "exp1": 2.95,
+    "expGap": 0.9500000000000002,
+    "istar": 3.685587799923448,
+    "mkt": 0.0697000000000001,
+    "nrou": 4.3,
+    "pi": 2.5308585332822986,
+    "score": 16.570422665135634,
+    "taylorGap": -0.21441220007655204,
+    "unrate": 3.9107
+   },
+   "wage": {
+    "ahe": {
+     "ann3": 3.5808823648992627,
+     "ann6": 3.7575632841900797,
+     "approx": {
+      "ann3": false,
+      "ann6": false,
+      "yoy": false
+     },
+     "yoy": 3.7344578261010897
+    },
+    "aheScore": -0.15357546120182697,
+    "eci": {
+     "annQ": 3.535969105014991,
+     "approx": {
+      "annQ": false,
+      "yoy": false
+     },
+     "yoy": 3.53605734634439
+    },
+    "eciScore": -8.824132939899698e-05,
+    "score": -0.07683185126561298
+   }
+  }
+ }
+}

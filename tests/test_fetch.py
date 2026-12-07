@@ -324,6 +324,29 @@ class BuildBundleTest(FetchTestCase):
         self.assertEqual(bundle["auctions"]["terms"]["10-Year"]["past"][-1]["bid_to_cover"], 2.46)
         self.assertEqual(len(bundle["auctions"]["terms"]["30-Year"]["upcoming"]), 1)
 
+    def test_bundle_carries_definitions_and_derived_values(self):
+        bundle = fetch_data.build_bundle("TESTKEY", make_prev(), today="2026-12-07")
+        # 系列の定義は data.json に入れて、画面と通知が同じものを使う
+        defs = bundle["meta"]["series"]
+        self.assertEqual([d["id"] for d in defs], CARD_IDS)
+        self.assertEqual([(d["id"], d["units"], d["months"]) for d in defs], fetch_data.SERIES)
+        for d in defs:
+            self.assertEqual(sorted(d), ["cat", "fmt", "freq", "goodWhenDown", "id", "months",
+                                         "name", "note", "short", "units"])
+        # スコアや判定は derive.py の結果がそのまま入る
+        derived = bundle["derived"]
+        self.assertEqual(derived["today"], "2026-12-07")
+        self.assertEqual(sorted(derived),
+                         ["auctions", "daily", "ff_path", "forecast", "params", "today"])
+        self.assertEqual(sorted(derived["forecast"]),
+                         ["labor", "market", "momentum", "nikkei", "policy", "wage"])
+        json.dumps(bundle, allow_nan=False)   # NaN や無限大が混ざると画面で読めない
+
+    def test_derived_today_defaults_to_utc_date(self):
+        bundle = self.build(make_prev())
+        today = datetime.datetime.now(datetime.timezone.utc).date().isoformat()
+        self.assertIn(bundle["derived"]["today"], (today, bundle["generated_at"][:10]))
+
     def test_transient_failure_recovers_without_carry_over(self):
         self.web.fail_once["UNRATE:lin"] = lambda: http_error(502)
         bundle = self.build(make_prev())

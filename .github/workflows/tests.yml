@@ -1,0 +1,23 @@
+name: Tests
+
+# プルリクエストで、マージする前にテストを実行する。
+# データの取得もデプロイもしない（Secrets は使わない）。
+on:
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: tests-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Run tests
+        run: python3 -m unittest discover -s tests -v
