@@ -116,6 +116,22 @@ class BuildMessageTest(unittest.TestCase):
         self.assertEqual(notify_update.series_info(new), {})
         self.assertEqual(notify_update.build_message(old, new), "")
 
+    def test_series_marked_not_to_notify_are_skipped(self):
+        # 週に何度も更新される系列（GDPナウ・金融環境指数）は、値が新しくなっても通知しない
+        old = bundle({"GDPNOW": [("2026-07-01", 3.27)], "NFCI": [("2026-11-20", -0.42)],
+                      "CIVPART": [("2026-10-01", 61.9)]})
+        new = bundle({"GDPNOW": [("2026-10-01", 3.10)], "NFCI": [("2026-11-27", -0.41)],
+                      "CIVPART": [("2026-11-01", 61.8)]})
+        self.assertEqual(notify_update.build_message(old, new),
+                         "労働参加率: 61.8%（2026-11、前回 61.9%）")
+        info = notify_update.series_info(new)
+        self.assertNotIn("GDPNOW", info)
+        self.assertNotIn("NFCI", info)
+
+    def test_index_values_have_no_unit(self):
+        self.assertEqual(notify_update.fmt_value("num", -0.407), "-0.41")
+        self.assertEqual(notify_update.fmt_value("pct", 61.8), "61.8%")
+
     def test_approx_marker(self):
         old = bundle({"CPILFESL": [("2026-09-01", 2.6)]})
         new = bundle({"CPILFESL": [("2026-09-01", 2.6)]})

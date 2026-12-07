@@ -31,10 +31,17 @@ FRED_RELEASE_DATES_URL = "https://api.stlouisfed.org/fred/release/dates"
 # 画面（index.html）と通知（notify_update.py）にも渡す。
 #   name: カードの名前   short: 通知での短い名前   cat: 画面のセクション
 #   units: FRED の単位（pc1=前年比、lin=水準、chg=前月差）   months: 取得する月数
-#   freq: m=月次 w=週次 q=四半期   fmt: pct=% / man10=千人→万人 / man=件→万件
+#   freq: m=月次 w=週次 q=四半期   fmt: pct=% / man10=千人→万人 / man=件→万件 / num=単位なしの指数
 #   goodWhenDown: 前回より下がったときに「良い（緑）」とするか。賃金系はインフレ圧力の
-#                 観点で下がるのが良い。雇用者数だけは増えるのが良い
+#                 観点で下がるのが良い。雇用者数・労働参加率・成長率は上がるのが良い
 #   note: カードの補足
+# 以下は必要な系列だけに付ける:
+#   dec: 表示する小数の桁数（省略すると1桁）
+#   dateSuffix: 日付の後ろに付ける言葉（省略すると「時点」）。予測値は「分の予測」
+#   prevLabel: 1つ前の値の呼び名（省略すると「前回」）
+#   notify: False にすると、値が更新されても通知しない（週に何度も更新される系列）
+#   optional: True にすると、取得できず前回分も無いときに、全体の更新を止めずにそのカードだけ
+#             「取得エラー」にする（付けていない系列は、表示できなければ更新を中断する）
 SERIES_DEFS = [
     {"id": "PCEPILFE", "name": "コアPCE", "short": "コアPCE", "cat": "インフレ動向",
      "units": "pc1", "months": 30, "freq": "m", "fmt": "pct", "goodWhenDown": True,
@@ -51,12 +58,24 @@ SERIES_DEFS = [
     {"id": "ICSA", "name": "新規失業保険申請", "short": "新規失業保険申請", "cat": "雇用状況",
      "units": "lin", "months": 14, "freq": "w", "fmt": "man", "goodWhenDown": True,
      "note": "週次"},
+    {"id": "CIVPART", "name": "労働参加率", "short": "労働参加率", "cat": "雇用状況",
+     "units": "lin", "months": 30, "freq": "m", "fmt": "pct", "goodWhenDown": False,
+     "optional": True,
+     "note": "16歳以上で、働いているか仕事を探している人の割合"},
     {"id": "ECIWAG", "name": "雇用コスト指数（賃金）", "short": "ECI賃金", "cat": "賃金インフレ",
      "units": "pc1", "months": 42, "freq": "q", "fmt": "pct", "goodWhenDown": True,
      "note": "前年比・四半期"},
     {"id": "CES0500000003", "name": "平均時給（民間）", "short": "平均時給", "cat": "賃金インフレ",
      "units": "pc1", "months": 30, "freq": "m", "fmt": "pct", "goodWhenDown": True,
      "note": "前年比"},
+    {"id": "GDPNOW", "name": "GDPナウ（成長率の予測）", "short": "GDPNow", "cat": "景気",
+     "units": "lin", "months": 42, "freq": "q", "fmt": "pct", "goodWhenDown": False,
+     "dateSuffix": "分の予測", "prevLabel": "前の四半期", "notify": False, "optional": True,
+     "note": "実質GDP・前期比年率（アトランタ連銀）"},
+    {"id": "NFCI", "name": "金融環境指数", "short": "金融環境指数", "cat": "景気",
+     "units": "lin", "months": 14, "freq": "w", "fmt": "num", "dec": 2, "goodWhenDown": True,
+     "notify": False, "optional": True,
+     "note": "シカゴ連銀。0が平均、プラスは引き締まり"},
 ]
 
 # (series_id, units, 遡り月数)
@@ -84,6 +103,9 @@ FORECAST_SERIES = [
     ("CES0500000003", "lin", 30), # 平均時給の水準 → 賃金モメンタム
     ("ECIWAG", "lin", 42),        # ECI指数水準（四半期） → 賃金モメンタム
     ("SAHMREALTIME", "lin", 18),  # サームルール（リアルタイム公式値） → 雇用モメンタム
+    ("CPIAUCSL", "lin", 30),      # 総合CPIの指数水準 → コアCPIのカードに総合の前年比を並べる
+    ("PCEPI", "lin", 30),         # 総合PCEの指数水準 → コアPCEのカードに総合の前年比を並べる
+    ("LNS12300060", "lin", 6),    # 25〜54歳の就業率 → 労働参加率のカードの副表示
 ]
 
 # 前年比カードの系列のうち、指数水準も取得しているもの。FRED の units=pc1 は
@@ -677,9 +699,15 @@ def build_bundle(api_key, prev=None, today=None):
     prev_cards = prev.get("series") or {}
     fresh_cards = 0
     release_ok = True
-    for sid, units, months_back in SERIES:
+    for d in SERIES_DEFS:
+        sid, units, months_back = d["id"], d["units"], d["months"]
         entry = _fetch_series(api_key, sid, units, months_back, prev_cards)
         if entry is None:
+            if d.get("optional"):
+                # 後から足した補助的なカードは、取れなくても全体の更新を止めない
+                print(f"  {sid}: 取得できず前回分もありません → このカードだけ「取得エラー」と表示します")
+                time.sleep(0.5)
+                continue
             sys.exit(f"{sid}: 取得できず前回分もありません — 実績カードを表示できないので中断します")
         bundle["series"][sid] = entry
         time.sleep(0.5)  # FREDレート制限への配慮
