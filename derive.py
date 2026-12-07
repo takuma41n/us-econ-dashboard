@@ -46,6 +46,10 @@ DECOMP_MOVE_MIN = 0.10   # 10年債利回りの1ヶ月の変化がこの幅（pt
 DECOMP_LEAD_SHARE = 0.65 # 変化のうち、この割合以上を占めた側を「主導」とする
 RATES_KEYS = ("curve", "decomp", "termPremium", "fwdInflation")
 
+# 「市場（為替）」のカードの系列。観測値がこの件数に満たないときは「1年レンジ」と言わない
+MARKET_SERIES = ("USDJPY", "DTWEXBGS")
+MARKET_RANGE_MIN_POINTS = 200
+
 # 実績カードの下に足す行。（カードの系列ID、並べる系列ID、表示名）
 HEADLINE_OF = (("PCEPILFE", "PCEPI", "総合PCE"), ("CPILFESL", "CPIAUCSL", "総合CPI"))
 PRIME_AGE = ("CIVPART", "LNS12300060", "25〜54歳の就業率")
@@ -670,6 +674,28 @@ def compute_rates(bundle):
     }
 
 
+# ── 市場（為替） ──────────────────────────────────────────
+
+def compute_market(bundle):
+    """為替のカード（ドル円・ドル指数）。直近値、約1ヶ月前からの変化率、1年レンジの中での位置。
+
+    履歴が1年分に足りないとき（取得できず、短い前回分を引き継いだときなど）は、
+    レンジと位置を出さない（lo・hi・label が None）。
+    """
+    fs = bundle.get("forecast_series") or {}
+    out = {}
+    for sid in MARKET_SERIES:
+        stats = daily_stats(fs.get(sid))
+        if stats:
+            stats["chg1mPct"] = (stats["last"]["value"] / stats["mAgo"]["value"] - 1) * 100
+            if len(_obs(fs.get(sid))) >= MARKET_RANGE_MIN_POINTS:
+                stats.update(judge_range_position(stats["last"]["value"], stats["lo"], stats["hi"]))
+            else:
+                stats.update(lo=None, hi=None, label=None, cls="")
+        out[sid] = stats
+    return out
+
+
 # ── 実績カードの下に足す行（総合インフレ・25〜54歳の就業率） ──
 
 def compute_cards(bundle):
@@ -762,6 +788,7 @@ def derive(bundle, today=None):
         "daily": _guard("daily", lambda: compute_daily(bundle), {k: None for k in DAILY_SERIES}),
         "rates": _guard("rates", lambda: compute_rates(bundle), {k: None for k in RATES_KEYS}),
         "cards": _guard("cards", lambda: compute_cards(bundle), {}),
+        "market": _guard("market", lambda: compute_market(bundle), {k: None for k in MARKET_SERIES}),
         "auctions": _guard("auctions", lambda: compute_auctions(bundle, today),
                            {k: None for k in AUCTION_TERMS}),
     }

@@ -106,6 +106,7 @@ FORECAST_SERIES = [
     ("CPIAUCSL", "lin", 30),      # 総合CPIの指数水準 → コアCPIのカードに総合の前年比を並べる
     ("PCEPI", "lin", 30),         # 総合PCEの指数水準 → コアPCEのカードに総合の前年比を並べる
     ("LNS12300060", "lin", 6),    # 25〜54歳の就業率 → 労働参加率のカードの副表示
+    ("DTWEXBGS", "lin", 13),      # 広義ドル指数（FRB の H.10。約1週間遅れ）→ 「市場（為替）」のカード
 ]
 
 # 前年比カードの系列のうち、指数水準も取得しているもの。FRED の units=pc1 は
@@ -366,8 +367,11 @@ def fetch_nowcast():
 
 
 def fetch_usdjpy():
-    """ドル円の直近約2ヶ月をFRED系列と同じ形で返す。失敗時は None。"""
-    start = (datetime.date.today() - datetime.timedelta(days=65)).isoformat()
+    """ドル円の直近約13ヶ月をFRED系列と同じ形で返す。失敗時は None。
+
+    日経センチメントの円成分（25日の変化率）と、「市場（為替）」のカードの1年推移に使う。
+    """
+    start = (datetime.date.today() - datetime.timedelta(days=400)).isoformat()
     rates = http_get_json(f"{FRANKFURTER_URL}/{start}..?base=USD&symbols=JPY",
                           label="USDJPY").get("rates", {})
     obs = [{"date": d, "value": float(v["JPY"])}
