@@ -21,3 +21,7 @@ jobs:
 
       - name: Run tests
         run: python3 -m unittest discover -s tests -v
+
+      # 更新ワークフローを起動する Cloudflare Worker（trigger/）のテスト
+      - name: Run trigger tests
+        run: node --test trigger/index.test.mjs
