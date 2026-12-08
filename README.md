@@ -395,6 +395,9 @@ GitHub の定期実行（`schedule`）は、混雑で飛ばされるだけでな
 - `trigger/` を変えて main に入れると、Deploy update trigger が自動で動いてデプロイし直す
 - Secrets が3つ（`CLOUDFLARE_API_TOKEN`・`CLOUDFLARE_ACCOUNT_ID`・`DISPATCH_TOKEN`）そろうまでは、
   Deploy update trigger はテストだけを実行してデプロイしない
+- `DISPATCH_TOKEN` が登録してあれば、Deploy update trigger は毎回、そのトークンで更新ワークフローの
+  状態を読めるかを確かめる（Cloudflare の設定が済む前でも確かめられる）。期限切れ・対象リポジトリの
+  選び忘れ・Actions の権限の付け忘れなら、実行が失敗して原因が出る
 - **トークンの期限**: 366日。期限が近づくと GitHub からメールが来る。トークンのページで作り直し
   （Regenerate token）、手順2と3をもう一度行う
 - **止めたいとき**: Cloudflare のダッシュボードで `us-econ-dashboard-trigger` を削除する。更新そのものを
