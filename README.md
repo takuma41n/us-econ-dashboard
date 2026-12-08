@@ -343,6 +343,14 @@ index.html     表示するだけ（計算はしない）      notify_update.py 
 6. アカウント ID を控える（**Workers & Pages** の Account Details にある **Account ID**）
 7. リポジトリの Secrets に `CLOUDFLARE_API_TOKEN` と `CLOUDFLARE_ACCOUNT_ID` を登録する
 
+デプロイに失敗したときは、同じログに「Cloudflare の設定の確認」が出ます。アカウント ID とトークンの形式、
+トークンが有効か、登録したアカウント ID がトークンのアカウントと一致するか、Workers を扱えるかを、
+値を表示せずに確かめた結果です（`.github/scripts/cloudflare_check.sh`。wrangler のエラーも、メールアドレス・
+サブドメイン・ID を伏せて出す）。
+
+- アカウント ID を確かめる確実な方法: トークンを作った「Account API tokens」のページを開いているときの
+  アドレスバー `https://dash.cloudflare.com/<32桁の英数字>/...` の32桁の部分がアカウント ID
+
 登録後の最初の実行から、Cloudflare にもデプロイされます。Actions の「Deploy to Cloudflare Workers」の
 ログに「閲覧制限がかかっています」と出ていること、ブラウザで URL を開くとログイン画面になることを
 確かめます。

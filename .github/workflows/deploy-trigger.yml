@@ -115,6 +115,8 @@ jobs:
               echo "原因は特定できませんでした。Cloudflare API のエラーコード:"
               grep -oE "\[code: [0-9]+\]" "$log" | sort -u || true
             fi
+            # トークン・アカウント ID・権限を確かめ、伏せ字にした wrangler のエラーを出す
+            bash "$GITHUB_WORKSPACE/.github/scripts/cloudflare_check.sh" "$log" || true
             exit "$status"
           fi
 
