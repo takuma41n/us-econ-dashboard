@@ -247,6 +247,10 @@ GitHub Actions が定期的にFREDなどからデータを取得し、GitHub Pag
 - `index.html` が読むのは `data.json` だけ。公開サイトでは Actions が作ったものを、ローカル
   （serve.py）ではその場で作ったものを読む（どちらも `fetch_data.py` が作る同じ形）
 - 手動更新: リポジトリの Actions タブ → "Update data and deploy" → Run workflow
+- GitHub Pages への反映は、上げた直後のファイルが GitHub 側でまだ見えず失敗することがある
+  （「No artifacts named "github-pages"」）。60秒・120秒待って、同じ実行の中で最大3回試す。
+  実行ごとやり直す（Re-run）と、前の回のファイルと二重になって失敗するので、手動で直すときは
+  Run workflow で新しく実行する。Cloudflare への配置は、Pages への反映の成否にかかわらず行う
 
 ## 計算とデータの流れ
 
