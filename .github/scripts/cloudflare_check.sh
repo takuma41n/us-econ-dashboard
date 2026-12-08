@@ -7,8 +7,9 @@
 # 確かめること:
 #   1. アカウント ID とトークンの形式（空白の混入、コピーの欠け）
 #   2. トークンが有効か（アカウント用のトークンとして → だめならユーザー用のトークンとして）
-#   3. そのアカウントの Workers を扱えるか（一覧を読むだけ。何も変えない）
-#   4. wrangler のエラーの行
+#   3. トークンで見えるアカウントに、登録したアカウント ID が含まれるか（一致かどうかだけを出す）
+#   4. そのアカウントの Workers を扱えるか（一覧を読むだけ。何も変えない）
+#   5. wrangler のエラーの行
 # リポジトリが公開の間は実行ログも誰でも読めるので、表示する文はメールアドレス・
 # workers.dev のサブドメイン・32桁の ID を伏せてから出す（Secrets の値は GitHub も伏せる）。
 # 確認そのものが失敗しても、終了コードは 0（デプロイの失敗の扱いは呼び出し側が決める）。
@@ -88,24 +89,48 @@ else
   echo "ユーザー用トークンとしての確認: HTTP ${code} $(summary)"
 fi
 
-# 3. Workers を扱えるか（一覧を読むだけ）
+# 3. トークンで見えるアカウントの中に、登録したアカウント ID があるか（一致かどうかだけを出す）
+code=$(call "$API/accounts?per_page=50")
+accounts=$(python3 - "$body" <<'EOF' 2> /dev/null
+import json, os, sys
+try:
+    d = json.load(open(sys.argv[1], encoding="utf-8"))
+except Exception:
+    sys.exit()
+if not d.get("success"):
+    sys.exit()
+ids = [a.get("id") for a in (d.get("result") or []) if isinstance(a, dict)]
+print(f"{len(ids)} {'一致' if os.environ.get('CLOUDFLARE_ACCOUNT_ID') in ids else '不一致'}")
+EOF
+)
+if [ -n "$accounts" ]; then
+  echo "トークンで見えるアカウント: ${accounts%% *} 件（登録したアカウント ID と ${accounts##* }）"
+else
+  echo "トークンで見えるアカウント: HTTP ${code} $(summary)"
+fi
+
+# 4. Workers を扱えるか（一覧を読むだけ）
 code=$(call "$API/accounts/${account}/workers/scripts")
 echo "このアカウントの Workers の一覧を読めるか: HTTP ${code} $(summary)"
 workers_ok=false
 [ "$code" = "200" ] && workers_ok=true
 
 # 見立て
-if $account_ok && $workers_ok; then
+if [ "${accounts##* }" = "不一致" ]; then
+  echo "見立て: トークンは有効だが、登録したアカウント ID がトークンのアカウントと違う。トークンを作ったアカウントの Account ID を登録し直す"
+elif $account_ok && $workers_ok; then
   echo "見立て: トークンとアカウント ID は正しく、Workers も扱える。原因は下の wrangler のエラーを見る"
 elif $account_ok; then
   echo "見立て: トークンは有効だが、Workers を扱う権限が無い。トークンを Edit Cloudflare Workers の雛形で作り直す"
 elif $workers_ok; then
   echo "見立て: ユーザー用のトークンで、Workers は扱える。原因は下の wrangler のエラーを見る"
+elif [ -n "$accounts" ]; then
+  echo "見立て: トークンは有効だが、このアカウントを扱えない。上の結果を見る"
 else
-  echo "見立て: トークンが無効か、アカウント ID がトークンを作ったアカウントと違う。上の形式の確認も見る"
+  echo "見立て: トークンそのものが無効（値の貼り間違い・コピーの欠け・削除済み）。トークンを作り直して登録し直す"
 fi
 
-# 4. wrangler のエラー
+# 5. wrangler のエラー
 if [ -n "${1:-}" ] && [ -f "$1" ]; then
   echo "wrangler のエラー（メール・サブドメイン・ID は伏せてある）:"
   grep -E -A4 "✘|\[ERROR\]|\[code: [0-9]+\]" "$1" | head -n 30 | sanitize
