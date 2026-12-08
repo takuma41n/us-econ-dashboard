@@ -1,0 +1,29 @@
+// 更新ワークフロー（.github/workflows/update-data.yml）を決まった時刻に起動する Cloudflare Worker。
+// コードは index.mjs。デプロイは .github/workflows/deploy-trigger.yml が行う。
+// HTTP では呼べない（workers_dev・preview_urls を false にして、URL を持たせない）。
+// GitHub のトークンは Secret（GITHUB_TOKEN）として、デプロイのときに渡す。
+{
+  "name": "us-econ-dashboard-trigger",
+  "main": "index.mjs",
+  "compatibility_date": "2026-12-01",
+  "workers_dev": false,
+  "preview_urls": false,
+  // 時刻は UTC。update-data.yml の schedule と同じにする（平日11回・土日4回。テストで照合している）。
+  // 曜日は名前で書く。Cloudflare は 1=日曜で、GitHub の 1=月曜と数え方が違うため
+  "triggers": {
+    "crons": [
+      "45 2,8,20 * * *",
+      "15,45 12-15 * * mon-fri",
+      "45 14 * * sat,sun"
+    ]
+  },
+  "vars": {
+    "GITHUB_REPO": "takuma41n/us-econ-dashboard",
+    "WORKFLOW_FILE": "update-data.yml",
+    "REF": "main"
+  },
+  // 実行の記録（ログ）を Cloudflare のダッシュボードで見られるようにする
+  "observability": {
+    "enabled": true
+  }
+}

@@ -241,6 +241,8 @@ GitHub Actions が定期的にFREDなどからデータを取得し、GitHub Pag
   冬時間 13:30 UTC、日本時間 21:30 / 22:30）の前後は30分おき（平日 12:15〜15:45 UTC）、
   それ以外は 2:45・8:45・20:45 UTC（土日は 14:45 も）。GitHub の定期実行は混雑すると遅れたり
   飛ばされたりするので、発表の時間帯は回数を多くしてある
+- GitHub の定期実行は何日も始まらないことがあるので、同じ時刻に Cloudflare からも起動している
+  （「定期実行の起動（Cloudflare から）」を参照）
 - APIキーはリポジトリの Secrets（`FRED_API_KEY`）に保存され、公開されません
 - `index.html` が読むのは `data.json` だけ。公開サイトでは Actions が作ったものを、ローカル
   （serve.py）ではその場で作ったものを読む（どちらも `fetch_data.py` が作る同じ形）
@@ -351,6 +353,53 @@ index.html     表示するだけ（計算はしない）      notify_update.py 
   キャッシュにも保存しています。サイトを非公開にすると公開 URL からは取れなくなるためです。
   切り替えまでは公開中のものを優先し、取れないときだけキャッシュを使います
 
+## 定期実行の起動（Cloudflare から）
+
+GitHub の定期実行（`schedule`）は、混雑で飛ばされるだけでなく、何日も始まらなくなることがあります
+（2026年12月には 12/3 から4日以上、1回も始まらなかった。ワークフローを無効→有効にしても戻らなかった）。
+そこで、Cloudflare の定期実行（Cron Triggers）からも、同じ時刻に更新ワークフローを起動します。
+
+- 起動役は Cloudflare Worker `us-econ-dashboard-trigger`（`trigger/`）。決まった時刻に GitHub の API で
+  "Update data and deploy" を起動する（`workflow_dispatch`、ブランチは main）。URL を持たないので、
+  外から呼び出すことはできない
+- 時刻は `trigger/wrangler.jsonc` の `triggers.crons`（UTC）。`update-data.yml` の `schedule` と同じで、
+  片方だけ変えるとテストが落ちる。Cloudflare は曜日の数え方が違う（1=日曜）ので、曜日は名前で書く
+- GitHub の定期実行も残してある。両方が動いても、後から動いたほうは新しい観測値が無いので通知しない
+- 「60日間リポジトリに動きが無い」として GitHub にワークフローを止められていたら、有効に戻してから
+  起動する。手で止めてある（Disable workflow）ときは起動しない
+- 起動に失敗したら（トークンの期限切れなど）、Cloudflare のダッシュボードの Workers & Pages →
+  `us-econ-dashboard-trigger` → Settings → Trigger Events に「失敗」として残る。ログ（Observability）にも
+  原因が出る。気づくための通知は healthchecks.io に任せる（「死活監視」を参照）
+- Cloudflare の無料プランで動く（定期実行はアカウント全体で5件までで、ここで3件使う）
+
+### セットアップ（1回だけ）
+
+前提: 「閲覧を本人だけに制限する」のセットアップで、Secrets に `CLOUDFLARE_API_TOKEN` と
+`CLOUDFLARE_ACCOUNT_ID` を登録してあること（同じものを使う）。
+
+1. GitHub のトークン（Fine-grained personal access token）を作る。次の URL を開くと、名前・期限（366日）・
+   権限（Actions: Read and write）が入った状態で作成画面が開く:
+   `https://github.com/settings/personal-access-tokens/new?name=us-econ-dashboard-trigger&expires_in=366&actions=write`
+   - Repository access は **Only select repositories** を選び、`us-econ-dashboard` だけを選ぶ
+   - Permissions の Repository permissions で **Actions** が **Read and write** になっていることを確かめる
+     （ほかの権限は付けない。Metadata の Read-only は自動で付く）
+   - **Generate token** を押し、表示されたトークンをコピーする（表示は1回だけ。チャットやメモに貼らない）
+2. リポジトリの Secrets に `DISPATCH_TOKEN` として登録する:
+   `~/bin/gh secret set DISPATCH_TOKEN -R takuma41n/us-econ-dashboard`（聞かれたら貼り付けて Enter）
+3. Actions タブ → **Deploy update trigger** → Run workflow で、起動役をデプロイする
+   （`~/bin/gh workflow run deploy-trigger.yml -R takuma41n/us-econ-dashboard` でもよい）
+
+デプロイ後、定期実行が登録されるまで最大15分かかります。次の時刻に、Actions タブの
+"Update data and deploy" に、きっかけが `workflow_dispatch` の実行が現れれば動いています。
+
+- `trigger/` を変えて main に入れると、Deploy update trigger が自動で動いてデプロイし直す
+- Secrets が3つ（`CLOUDFLARE_API_TOKEN`・`CLOUDFLARE_ACCOUNT_ID`・`DISPATCH_TOKEN`）そろうまでは、
+  Deploy update trigger はテストだけを実行してデプロイしない
+- **トークンの期限**: 366日。期限が近づくと GitHub からメールが来る。トークンのページで作り直し
+  （Regenerate token）、手順2と3をもう一度行う
+- **止めたいとき**: Cloudflare のダッシュボードで `us-econ-dashboard-trigger` を削除する。更新そのものを
+  止めたいときは、"Update data and deploy" を Disable workflow にする（起動役もそれに従う）
+
 ## 取得に失敗したとき・自動更新が止まったとき
 
 古いデータを最新のように見せないための仕組みです。
@@ -361,6 +410,7 @@ index.html     表示するだけ（計算はしない）      notify_update.py 
 | やり直しても一部の系列・取得元が取れない | 取れなかった分だけ前回デプロイの値を引き継ぎ、残りは更新する | そのデータを使うカードに「キャッシュ」 |
 | FRED の実績カードの系列が1つも取れない、または最初からある7つの系列のどれかが取れず、前回分も無い | デプロイしない（実行は失敗）。画面は前回のまま残る | 18時間たつと上部に警告 |
 | 取得はできるが、取得元のデータが更新されていない | そのまま表示する | そのデータを使うカードに「データ古い」 |
+| GitHub の定期実行が始まらない | 同じ時刻に Cloudflare から起動する（「定期実行の起動」） | なし |
 | 自動更新そのものが止まった | — | 18時間たつと上部に「データが約N時間更新されていません」 |
 
 - 「データ古い」の基準: 日次の系列（FF金利・2年債・S&P500・VIX・ハイイールド債スプレッド・
@@ -379,8 +429,10 @@ index.html     表示するだけ（計算はしない）      notify_update.py 
 
 ### 死活監視（healthchecks.io）
 
-GitHub は、60日間コミットが無いリポジトリの定期実行を通知なしで止めます。実行が失敗したときだけ
-通知する方式ではこれに気づけないので、「成功の合図が来なくなったら知らせる」方式にしています。
+GitHub は、60日間コミットが無いリポジトリの定期実行を通知なしで止めます。定期実行が何日も始まらない
+こともあります（Cloudflare からの起動で補っているが、そのトークンの期限切れなどでも止まりうる）。
+実行が失敗したときだけ通知する方式ではこれらに気づけないので、「成功の合図が来なくなったら知らせる」
+方式にしています。
 
 ワークフローの最後で、成功なら [healthchecks.io](https://healthchecks.io/) の ping URL を、
 失敗なら `<ping URL>/fail` を呼びます。合図が一定時間来ないと、healthchecks.io が通知します。
@@ -398,10 +450,13 @@ GitHub は、60日間コミットが無いリポジトリの定期実行を通�
 
 ```
 python3 -m unittest discover -s tests -v
+node --test trigger/index.test.mjs
 ```
 
 計算（スコア・判定・FOMC の確率・入札の需要判定）、取得のやり直し、前回分の引き継ぎ、通知の文面、
-ローカルサーバーの応答、履歴の記録を確かめます（外部には接続しません）。
+ローカルサーバーの応答、履歴の記録、定期実行の時刻が GitHub と Cloudflare でそろっていることを
+確かめます。2行目は Cloudflare からの起動役（状態の確認、止められていたときの扱い、やり直し、
+トークンを表に出さないこと）のテストです（どちらも外部には接続しません）。
 
 - 更新のワークフローでは、データ取得の前に実行し、通らなければデプロイしません
 - プルリクエストでも実行します（`.github/workflows/tests.yml`。取得やデプロイはしません）
@@ -448,8 +503,13 @@ tests/test_notify.py # notify_update.py のテスト（通知の文面・開く 
 tests/test_serve.py  # serve.py のテスト（保存してあるデータの使い回し・配るファイル）
 tests/synthetic_bundle.py   # テスト用の合成データ
 tests/golden_derived.json   # 合成データを、移す前の JavaScript で計算した結果（照合用）
+tests/test_trigger_config.py # 定期実行の時刻が GitHub と Cloudflare でそろっていることのテスト
 wrangler.jsonc       # Cloudflare Workers へのデプロイ設定（_site を静的ファイルとして配信）
+trigger/index.mjs    # 更新ワークフローを決まった時刻に起動する Cloudflare Worker
+trigger/wrangler.jsonc   # その設定（起動の時刻 = triggers.crons）
+trigger/index.test.mjs   # そのテスト（node --test）
 cache/               # ローカルで取得した data.json の保存先（自動生成、削除可）
 .github/workflows/update-data.yml  # 定期的な自動更新＆デプロイ、死活監視の ping
 .github/workflows/tests.yml        # プルリクエストでテストを実行
+.github/workflows/deploy-trigger.yml  # 起動役の Worker（trigger/）を Cloudflare にデプロイ
 ```

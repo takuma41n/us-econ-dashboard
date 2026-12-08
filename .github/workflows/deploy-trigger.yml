@@ -1,0 +1,92 @@
+name: Deploy update trigger
+
+# 更新ワークフロー（update-data.yml）を決まった時刻に起動する Cloudflare Worker（trigger/）を
+# デプロイする。GitHub の定期実行が動かないことがあるので、Cloudflare の定期実行からも起動する。
+#
+# 動くのは、trigger/ かこのファイルの変更が main に入ったときと、手動で実行したとき。
+# Secrets の CLOUDFLARE_API_TOKEN・CLOUDFLARE_ACCOUNT_ID・DISPATCH_TOKEN が3つともそろうまでは、
+# テストだけを実行してデプロイはしない。
+# DISPATCH_TOKEN（GitHub のトークン）を作り直したときは、このワークフローを手動で実行する
+# （新しいトークンが Worker に渡る）。
+on:
+  push:
+    branches: [main]
+    paths:
+      - "trigger/**"
+      - ".github/workflows/deploy-trigger.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: deploy-trigger
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      READY: ${{ secrets.CLOUDFLARE_API_TOKEN != '' && secrets.CLOUDFLARE_ACCOUNT_ID != '' && secrets.DISPATCH_TOKEN != '' }}
+      # update-data.yml と同じ版に固定する（上げるときは両方を一緒に）
+      WRANGLER_VERSION: "4.171.1"
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Test the trigger
+        run: node --test trigger/index.test.mjs
+
+      - name: Skip until the secrets are set
+        if: env.READY != 'true'
+        run: |
+          echo "::notice::Secrets（CLOUDFLARE_API_TOKEN・CLOUDFLARE_ACCOUNT_ID・DISPATCH_TOKEN）がそろっていないので、デプロイしません（手順は README の「定期実行の起動」）"
+
+      - name: Deploy to Cloudflare Workers
+        if: env.READY == 'true'
+        working-directory: trigger
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          DISPATCH_TOKEN: ${{ secrets.DISPATCH_TOKEN }}
+          WRANGLER_SEND_METRICS: "false"
+          REPO_PRIVATE: ${{ github.event.repository.private }}
+        run: |
+          # GitHub のトークンは、デプロイと一緒に Worker の Secret（GITHUB_TOKEN）として渡す。
+          # 渡すためのファイルは自分だけが読める権限で作り、使ったらすぐ消す
+          umask 077
+          secrets="$RUNNER_TEMP/trigger-secrets.json"
+          python3 -c 'import json, os, sys; json.dump({"GITHUB_TOKEN": os.environ["DISPATCH_TOKEN"]}, open(sys.argv[1], "w"))' "$secrets"
+          log="$RUNNER_TEMP/wrangler-trigger.log"
+          status=0
+          npx --yes "wrangler@${WRANGLER_VERSION}" deploy --secrets-file "$secrets" > "$log" 2>&1 || status=$?
+          rm -f "$secrets"
+
+          # リポジトリが公開の間は、この実行ログも誰でも読める。wrangler の出力には
+          # アカウントの情報が入りうるので、非公開になるまではそのまま表示しない
+          if [ "$REPO_PRIVATE" = "true" ]; then
+            cat "$log"
+          fi
+
+          if [ "$status" -ne 0 ]; then
+            echo "起動役の Worker のデプロイに失敗しました（終了コード ${status}）"
+            if grep -qE "code: (10000|10001|9106|9109|7003)\]|Authentication error|Invalid access token" "$log"; then
+              echo "原因: Cloudflare の API トークンかアカウント ID が正しくないか、トークンの権限が足りません"
+            elif grep -qiE "cron|schedule|trigger" "$log" && grep -qiE "limit|exceed" "$log"; then
+              echo "原因: Cloudflare の定期実行の数の上限（無料プランはアカウント全体で5件）を超えた可能性があります"
+            else
+              echo "原因は特定できませんでした。Cloudflare API のエラーコード:"
+              grep -oE "\[code: [0-9]+\]" "$log" | sort -u || true
+            fi
+            exit "$status"
+          fi
+
+          # 登録された定期実行の数を確かめる（wrangler.jsonc の triggers.crons と同じ3件のはず）
+          want=$(python3 -c 'import json, re; t = open("wrangler.jsonc", encoding="utf-8").read(); print(len(json.loads(re.sub(r"(?m)^\s*//.*$", "", t))["triggers"]["crons"]))')
+          got=$(grep -cE "^\s*schedule: " "$log" || true)
+          echo "起動役の Worker をデプロイしました（定期実行: 登録 ${got} 件 / 設定 ${want} 件）"
+          if [ "$got" != "$want" ]; then
+            echo "::warning::定期実行の登録数を確認できませんでした（${got} 件）。Cloudflare のダッシュボードで us-econ-dashboard-trigger の Settings → Trigger Events を確かめてください"
+          fi
